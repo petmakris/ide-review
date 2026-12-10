@@ -1,0 +1,74 @@
+/* Neon palette · Monaspace Radon · two-accent */
+
+html { background-color: #16181C; }
+
+html body {
+  font-family: "Monaspace Radon", ui-monospace, Menlo, monospace;
+  font-size: 20px;
+  line-height: 1.65;
+  background-color: #16181C;
+  color: #C2C5CA;
+  padding: 32px max(40px, calc((100% - var(--pm-max-width, 900px)) / 2));
+  margin: 0;
+  width: 100%;
+  min-height: 100vh;
+  box-sizing: border-box;
+  word-wrap: break-word;
+}
+
+html body h1, html body h2, html body h3,
+html body h4, html body h5, html body h6 {
+  font-family: "Monaspace Radon", monospace;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 1.4em 0 0.6em;
+  color: #F2F4F6;
+}
+html body h1 { font-size: 28px; margin-top: 0; padding-bottom: 8px; border-bottom: 1px solid #353B48; }
+html body h2 { font-size: 23px; color: #7FD858; padding-bottom: 6px; border-bottom: 1px solid #353B48; }
+html body h3 { font-size: 20px; }
+
+html body a { color: #7FD858; text-decoration: underline; text-underline-offset: 3px; }
+
+html body strong { font-weight: 700; color: #F2F4F6; }
+html body em { font-style: italic; }
+
+html body code {
+  background-color: #23262C;
+  color: #FFCB6B;
+  border: 1px solid #353B48;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+html body pre {
+  background-color: #1B1E23;
+  color: #D0D2D5;
+  border-left: 3px solid #7FD858;
+  padding: 14px 16px;
+  border-radius: 4px;
+  overflow-x: auto;
+}
+html body pre code { background: none; border: none; padding: 0; color: inherit; }
+
+html body blockquote {
+  color: #8A9AB5;
+  border-left: 3px solid #353B48;
+  margin: 16px 0;
+  padding: 2px 16px;
+}
+
+html body table { border-collapse: collapse; margin: 12px 0; }
+html body th, html body td { border-bottom: 1px solid #353B48; padding: 6px 13px; text-align: left; }
+html body th { font-weight: 700; color: #F2F4F6; }
+
+html body hr { border: none; border-top: 1px solid #353B48; margin: 24px 0; }
+html body ul, html body ol { padding-left: 24px; }
+html body li { margin: 3px 0; }
+html body img { max-width: 100%; }
+
+/* VS Code marks the editor's active line in the preview with a left border.
+   Kill every left border, then re-assert the two elements that use one by design. */
+html body * { border-left-width: 0 !important; }
+html body pre { border-left: 3px solid #7FD858 !important; }
+html body blockquote { border-left: 3px solid #353B48 !important; }

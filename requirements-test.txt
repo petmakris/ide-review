@@ -1,0 +1,5 @@
+# What the test suite runs with; the plugin itself needs only Python 3.9+, uv and the webcompanion package.
+# The daemon client every skill imports (webcompanion.api); the same floor the runner (bin/ide-review-run) uses.
+webcompanion>=1.2
+pytest==8.4.2
+pytest-xdist==3.8.0
