@@ -93,4 +93,17 @@ class MarkdownLinkRendererTest {
                 + " class=\"ref-sym\">DatabasePopulator.fromScript(&quot;scripts/&lt;TestClass&gt;/init.sql&quot;)</a>",
             html);
     }
+
+    @Test
+    void aVeryLongLinkTargetDoesNotOverflowTheStack() {
+        String target = "https://example.org/" + "x".repeat(200_000);
+        assertTrue(MarkdownLinkRenderer.toHtml("see [it](" + target + ") now").contains("href=\"" + target + "\""));
+        // A bracket that never closes is the same walk over all the text after it.
+        assertTrue(MarkdownLinkRenderer.toHtml("[a](" + "y".repeat(200_000)).contains("yyy"));
+    }
+
+    @Test
+    void aLineNumberTooBigForALineIsPartOfThePath() {
+        assertEquals(-1, MarkdownLinkRenderer.parseNavTarget("ireview-nav://A.java:99999999999").line());
+    }
 }
