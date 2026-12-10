@@ -131,9 +131,9 @@ public final class ReviewSessionService implements Disposable {
         if (start < 0) return;
         int line0 = Math.max(0, start - 1);
         com.intellij.openapi.editor.ex.EditorEx editor =
-            ReviewDiffExtension.editorFor(path + ":" + side);
+            ReviewDiffExtension.editorFor(project, path + ":" + side);
         if (editor != null) {
-            int display = ReviewDiffExtension.displayLineFor(path + ":" + side, line0);
+            int display = ReviewDiffExtension.displayLineFor(project, path + ":" + side, line0);
             editor.getCaretModel().moveToLogicalPosition(
                 new com.intellij.openapi.editor.LogicalPosition(display, 0));
             editor.getScrollingModel().scrollToCaret(

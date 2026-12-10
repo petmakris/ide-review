@@ -686,7 +686,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         if (p.length < 3) return false;
         // The side's own document, not the editor's: unified renders both sides in
         // one merged document, where a side-relative line number means nothing.
-        var doc = ReviewDiffExtension.sideDocumentFor(p[0] + ":" + p[1]);
+        var doc = ReviewDiffExtension.sideDocumentFor(project, p[0] + ":" + p[1]);
         if (doc == null) return false;
         var ts = client.threadFor(anchor).orElse(null);
         if (ts == null) return false;
@@ -731,12 +731,12 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         // ReviewDiffExtension — scroll into it so the code stays visible next to
         // the thread's detail view.
         com.intellij.openapi.editor.ex.EditorEx diffEditor =
-            ReviewDiffExtension.editorFor(path + ":" + side);
+            ReviewDiffExtension.editorFor(project, path + ":" + side);
         if (diffEditor != null) {
             // The anchor's line is side-relative; the unified viewer shows both
             // sides in one document, so translate before scrolling.
             focusEditorAndShowDetail(diffEditor, entry.anchor(),
-                ReviewDiffExtension.displayLineFor(path + ":" + side, line0));
+                ReviewDiffExtension.displayLineFor(project, path + ":" + side, line0));
             return;
         }
 
@@ -773,12 +773,12 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         final int[] tries = {0};
         poll.addActionListener(e -> {
             tries[0]++;
-            var ed = ReviewDiffExtension.editorFor(path + ":" + side);
+            var ed = ReviewDiffExtension.editorFor(project, path + ":" + side);
             if (ed != null && ed.getComponent().isShowing()) {
                 poll.stop();
                 transientTimers.remove(poll);
                 focusEditorAndShowDetail(ed, anchor,
-                    ReviewDiffExtension.displayLineFor(path + ":" + side, line0));
+                    ReviewDiffExtension.displayLineFor(project, path + ":" + side, line0));
             } else if (tries[0] >= 16) {
                 poll.stop();  // GH diff didn't register a viewer for this file — give up quietly
                 transientTimers.remove(poll);
@@ -805,7 +805,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         String[] parts = ReviewAnchor.split(anchor);
         java.util.function.Supplier<String> anchorTextSupplier = () -> {
             if (parts.length < 3) return "";
-            var doc = ReviewDiffExtension.sideDocumentFor(parts[0] + ":" + parts[1]);
+            var doc = ReviewDiffExtension.sideDocumentFor(project, parts[0] + ":" + parts[1]);
             if (doc == null) return "";
             int line0 = Math.max(0, ReviewAnchor.startLine(parts[2]) - 1);
             return SynthesisPopup.lineTextAt(doc, line0);

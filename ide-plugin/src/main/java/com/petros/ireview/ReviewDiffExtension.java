@@ -92,9 +92,16 @@ public final class ReviewDiffExtension extends DiffExtension {
         }
     }
 
-    /** Push a target for {@code key}, dropping dead entries and any previous
+    /** Two open projects (two checkouts of one repository, say) hold files of the same relative
+     *  path; a thread of one must never find the other's editor. */
+    private static String key(@NotNull Project project, @NotNull String pathSideKey) {
+        return project.getLocationHash() + "|" + pathSideKey;
+    }
+
+    /** Push a target for {@code pathSideKey}, dropping dead entries and any previous
      *  registration of the same editor (re-registration moves it to the front). */
-    private static void register(@NotNull String key, @NotNull DiffTarget target) {
+    private static void register(@NotNull Project project, @NotNull String pathSideKey, @NotNull DiffTarget target) {
+        String key = key(project, pathSideKey);
         EditorEx newEditor = target.editor().get();
         synchronized (DIFF_EDITORS) {
             var stack = DIFF_EDITORS.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
@@ -103,9 +110,10 @@ public final class ReviewDiffExtension extends DiffExtension {
         }
     }
 
-    /** The best live target for {@code key}: newest diff-view editor if any,
+    /** The best live target in the project for {@code pathSideKey}: newest diff-view editor if any,
      *  else newest working-copy editor. Prunes dead entries as it goes. */
-    private static @Nullable DiffTarget targetFor(@NotNull String key) {
+    private static @Nullable DiffTarget targetFor(@NotNull Project project, @NotNull String pathSideKey) {
+        String key = key(project, pathSideKey);
         synchronized (DIFF_EDITORS) {
             var stack = DIFF_EDITORS.get(key);
             if (stack == null) return null;
@@ -122,8 +130,8 @@ public final class ReviewDiffExtension extends DiffExtension {
     }
 
     /** Public lookup for {@link AnnotationsPanel#onRowClicked}. */
-    public static @Nullable EditorEx editorFor(@NotNull String pathSideKey) {
-        var target = targetFor(pathSideKey);
+    public static @Nullable EditorEx editorFor(@NotNull Project project, @NotNull String pathSideKey) {
+        var target = targetFor(project, pathSideKey);
         return target == null ? null : target.editor().get();
     }
 
@@ -132,8 +140,8 @@ public final class ReviewDiffExtension extends DiffExtension {
      * against. Side-by-side this is the editor's document; unified it is the
      * pre- or post-change file behind the merged view.
      */
-    public static @Nullable Document sideDocumentFor(@NotNull String pathSideKey) {
-        var target = targetFor(pathSideKey);
+    public static @Nullable Document sideDocumentFor(@NotNull Project project, @NotNull String pathSideKey) {
+        var target = targetFor(project, pathSideKey);
         return target == null ? null : target.sideDoc().get();
     }
 
@@ -142,8 +150,8 @@ public final class ReviewDiffExtension extends DiffExtension {
      * Returns {@code sideLine0} unchanged when nothing is registered, so callers
      * can use it unconditionally.
      */
-    public static int displayLineFor(@NotNull String pathSideKey, int sideLine0) {
-        var target = targetFor(pathSideKey);
+    public static int displayLineFor(@NotNull Project project, @NotNull String pathSideKey, int sideLine0) {
+        var target = targetFor(project, pathSideKey);
         if (target == null) return sideLine0;
         EditorEx editor = target.editor().get();
         if (editor == null || editor.isDisposed()) return sideLine0;
@@ -203,10 +211,10 @@ public final class ReviewDiffExtension extends DiffExtension {
         }
         if (viewer instanceof TwosideTextDiffViewer twoSide) {
             if (leftLabel != null) {
-                attachAllLines(twoSide.getEditor(Side.LEFT), "L", leftLabel, project);
+                attachAllLines(twoSide.getEditor(Side.LEFT), "L", leftLabel, project, viewer);
             }
             if (rightLabel != null) {
-                attachAllLines(twoSide.getEditor(Side.RIGHT), "R", rightLabel, project);
+                attachAllLines(twoSide.getEditor(Side.RIGHT), "R", rightLabel, project, viewer);
             }
         } else if (viewer instanceof UnifiedDiffViewer unifiedViewer) {
             attachUnified(unifiedViewer, leftLabel, rightLabel, project);
@@ -237,29 +245,33 @@ public final class ReviewDiffExtension extends DiffExtension {
             project);
     }
 
-    private static void attachAllLines(@Nullable EditorEx editor,
-                                       @NotNull String side,
-                                       @NotNull String label,
-                                       @NotNull Project project) {
+    static void attachAllLines(@Nullable EditorEx editor,
+                               @NotNull String side,
+                               @NotNull String label,
+                               @NotNull Project project,
+                               @NotNull com.intellij.openapi.Disposable viewer) {
         if (editor == null) return;
         Document doc = editor.getDocument();
-        register(label + ":" + side,
+        register(project, label + ":" + side,
                 new DiffTarget(new java.lang.ref.WeakReference<>(editor),
                                new java.lang.ref.WeakReference<>(doc),
                                java.util.function.IntUnaryOperator.identity(),
                                false));
-        int lineCount = Math.max(1, doc.getLineCount());
-        for (int line = 0; line < lineCount; line++) {
-            int start = doc.getLineStartOffset(line);
-            int end = doc.getLineEndOffset(line);
-            var h = editor.getMarkupModel().addRangeHighlighter(
-                    start, end, HighlighterLayer.LAST, null, HighlighterTargetArea.LINES_IN_RANGE);
-            h.setGutterIconRenderer(new AskGutterRenderer(editor, doc, side, label, line, line, project, false));
-        }
-        installHoverTracker(editor);
-        LOG.debug("ReviewDiffExtension: attached " + lineCount + " hover-aware gutter slots; "
-                 + "side=" + side + " label=" + label);
+        attachLines(editor, side, label, project, false);
+        // The right side of a diff against the working tree is editable: an edit shifts and adds
+        // lines under the markers, so rebuild them once typing pauses, as in a regular editor.
+        javax.swing.Timer debounce = new javax.swing.Timer(REATTACH_DELAY_MS,
+                e -> attachLines(editor, side, label, project, false));
+        debounce.setRepeats(false);
+        doc.addDocumentListener(new com.intellij.openapi.editor.event.DocumentListener() {
+            @Override
+            public void documentChanged(@NotNull com.intellij.openapi.editor.event.DocumentEvent e) {
+                debounce.restart();
+            }
+        }, viewer);
     }
+
+    private static final int REATTACH_DELAY_MS = 400;
 
     /**
      * A regular file editor, outside any diff. Anchors use the same
@@ -269,7 +281,7 @@ public final class ReviewDiffExtension extends DiffExtension {
     static void attachWorkingCopy(@NotNull EditorEx editor,
                                   @NotNull String label,
                                   @NotNull Project project) {
-        register(label + ":R",
+        register(project, label + ":R",
                 new DiffTarget(new java.lang.ref.WeakReference<>(editor),
                                new java.lang.ref.WeakReference<>(editor.getDocument()),
                                java.util.function.IntUnaryOperator.identity(),
@@ -281,18 +293,27 @@ public final class ReviewDiffExtension extends DiffExtension {
     static void attachWorkingCopyLines(@NotNull EditorEx editor,
                                        @NotNull String label,
                                        @NotNull Project project) {
+        attachLines(editor, "R", label, project, true);
+    }
+
+    /** One marker per line of an editor that shows one side; drops the markers of an earlier run. */
+    private static void attachLines(@NotNull EditorEx editor,
+                                    @NotNull String side,
+                                    @NotNull String label,
+                                    @NotNull Project project,
+                                    boolean onlyDuringSession) {
         if (editor.isDisposed()) return;
         var previous = OWNED.remove(editor);
         if (previous != null) previous.forEach(h -> { if (h.isValid()) h.dispose(); });
 
         Document doc = editor.getDocument();
-        int lineCount = doc.getLineCount();
+        int lineCount = onlyDuringSession ? doc.getLineCount() : Math.max(1, doc.getLineCount());
         var added = new java.util.ArrayList<com.intellij.openapi.editor.markup.RangeHighlighter>(lineCount);
         for (int line = 0; line < lineCount; line++) {
             var h = editor.getMarkupModel().addRangeHighlighter(
                     doc.getLineStartOffset(line), doc.getLineEndOffset(line),
                     HighlighterLayer.LAST, null, HighlighterTargetArea.LINES_IN_RANGE);
-            h.setGutterIconRenderer(new AskGutterRenderer(editor, doc, "R", label, line, line, project, true));
+            h.setGutterIconRenderer(new AskGutterRenderer(editor, doc, side, label, line, line, project, onlyDuringSession));
             added.add(h);
         }
         OWNED.put(editor, added);
@@ -314,7 +335,7 @@ public final class ReviewDiffExtension extends DiffExtension {
         // is set and on a deleted file only leftLabel — take whichever exists.
         if (label == null) label = isLeft ? rightLabel : leftLabel;
         if (label == null) return;
-        attachAllLines(viewer.getEditor(), isLeft ? "L" : "R", label, project);
+        attachAllLines(viewer.getEditor(), isLeft ? "L" : "R", label, project, viewer);
     }
 
     /** Gutter highlighters this extension owns, so a re-attach can drop the previous set. */
@@ -334,14 +355,14 @@ public final class ReviewDiffExtension extends DiffExtension {
         if (editor == null || (leftLabel == null && rightLabel == null)) return;
 
         if (leftLabel != null) {
-            register(leftLabel + ":L",
+            register(project, leftLabel + ":L",
                     new DiffTarget(new java.lang.ref.WeakReference<>(editor),
                                    new java.lang.ref.WeakReference<>(viewer.getDocument(Side.LEFT)),
                                    line -> viewer.transferLineToOneside(Side.LEFT, line),
                                    false));
         }
         if (rightLabel != null) {
-            register(rightLabel + ":R",
+            register(project, rightLabel + ":R",
                     new DiffTarget(new java.lang.ref.WeakReference<>(editor),
                                    new java.lang.ref.WeakReference<>(viewer.getDocument(Side.RIGHT)),
                                    line -> viewer.transferLineToOneside(Side.RIGHT, line),
