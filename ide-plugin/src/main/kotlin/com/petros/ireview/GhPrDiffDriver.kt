@@ -7,6 +7,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,6 +103,8 @@ internal object GhPrDiffDriver {
                     connected.openPullRequestDiff(prId, true)
                     diffVm.showDiffFor(selection)
                 }
+            } catch (c: CancellationException) {
+                throw c // the project closed: nothing failed, and there is nobody to tell
             } catch (t: Throwable) {
                 LOG.warn("GhPrDiffDriver.show failed for PR ${prId.number}", t)
                 notifyWarn(project, "Couldn't open the PR diff",
