@@ -10,6 +10,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def tracked(root):
+    """The repository's files. -z, because without it git writes a name in another alphabet in quotes and escapes,
+    which is no file, and a check that skips what is not a file then passes over it."""
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
+    return [name for name in out.split("\0") if name]
+
+
 def test_the_marketplace_publishes_the_one_plugin_from_the_root():
     market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
@@ -22,12 +29,11 @@ def test_the_marketplace_publishes_the_one_plugin_from_the_root():
 
 
 def test_no_tracked_file_names_a_machine_a_company_or_the_repository_it_came_from():
-    files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
     banned = re.compile(r"okimotus|evooq|montblanc|\bssh (main|lat)\b", re.I)
     origin = re.compile(r"glasshouse|claude-ide-review", re.I)  # CLAUDE.md tells where the repo came from
     this = Path(__file__).resolve().relative_to(ROOT).as_posix()
     hits = []
-    for name in filter(None, files):
+    for name in tracked(ROOT):
         path = ROOT / name
         if name == this or path.suffix in {".png", ".jar", ".webp"} or not path.is_file():
             continue
@@ -39,23 +45,38 @@ def test_no_tracked_file_names_a_machine_a_company_or_the_repository_it_came_fro
     assert not hits, hits
 
 
-def test_no_code_file_reaches_another_repository_by_path():
-    """Every tool is its own sandbox: code never names ~/projects/<repo> or $HOME/projects. Markdown (docs, skill text)
-    is not code and is left out; a repository a tool works ON is a folder it is given, never a path written here."""
-    files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
-    pattern = re.compile(r"projects/|\$HOME/projects|\$\{HOME\}/projects|~/projects")
-    this = Path(__file__).resolve().relative_to(ROOT).as_posix()
+def project_paths(root):
+    """Where a tracked code file of `root` names a folder under projects/, written as one path or joined from parts."""
+    pattern = re.compile(r"projects/|[\"']projects[\"']")
+    this = Path(__file__).resolve()
     hits = []
-    for name in filter(None, files):
-        path = ROOT / name
-        if name == this or name.endswith(".md") or path.suffix in {".png", ".jar", ".webp"} or "lock" in path.name:
+    for name in tracked(root):
+        path = root / name
+        if path.resolve() == this or name.endswith(".md") or path.suffix in {".png", ".jar", ".webp"}:
             continue
-        if not path.is_file():
+        if path.name == "package-lock.json" or not path.is_file():
             continue
         for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if pattern.search(line):
                 hits.append(f"{name}:{n}")
+    return hits
+
+
+def test_no_code_file_reaches_another_repository_by_path():
+    """Every tool is its own sandbox: code never names ~/projects/<repo> or $HOME/projects. Markdown (docs, skill text)
+    is not code and is left out; a repository a tool works ON is a folder it is given, never a path written here."""
+    hits = project_paths(ROOT)
     assert not hits, hits
+
+
+def test_the_path_check_sees_every_code_file_and_every_spelling(tmp_path):
+    (tmp_path / "block.py").write_text("x = '~/projects/other'\n", encoding="utf-8")  # a name with "lock" in it
+    (tmp_path / "χάρτης.py").write_text("x = '~/projects/other'\n", encoding="utf-8")
+    (tmp_path / "joined.py").write_text("x = Path.home() / 'projects' / 'other'\n", encoding="utf-8")
+    (tmp_path / "fine.py").write_text("x = 'my projects'\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    assert sorted(project_paths(tmp_path)) == ["block.py:1", "joined.py:1", "χάρτης.py:1"]
 
 
 def test_the_ide_review_command_installs_and_checks_from_its_own_tree(tmp_path):
