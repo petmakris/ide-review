@@ -93,6 +93,7 @@ public final class SynthesisPopup {
         }
 
         AtomicReference<JBPopup> popupRef = new AtomicReference<>();
+        AtomicReference<ThreadConversationView> viewRef = new AtomicReference<>();
 
         JPanel content = new JPanel(new BorderLayout());
         content.setBorder(JBUI.Borders.empty(4, 6));
@@ -132,6 +133,8 @@ public final class SynthesisPopup {
                 com.intellij.icons.AllIcons.Actions.Close,
                 com.intellij.icons.AllIcons.Actions.CloseHovered),
             e -> {
+                ThreadConversationView v = viewRef.get();
+                if (v != null) v.discardDraft();
                 JBPopup p = popupRef.get();
                 if (p != null) p.cancel();
             }
@@ -170,6 +173,7 @@ public final class SynthesisPopup {
                     if (p != null && !p.isDisposed()) p.cancel();
                 }
             });
+        viewRef.set(view);
         content.add(view.getComponent(), BorderLayout.CENTER);
         JTextArea input = view.getInputField();
 
@@ -190,6 +194,7 @@ public final class SynthesisPopup {
                 }
                 long now = System.currentTimeMillis();
                 if (now - escArmedAt[0] < 2500) {
+                    view.discardDraft();
                     if (p != null) p.cancel();
                     return;
                 }

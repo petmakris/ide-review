@@ -72,6 +72,9 @@ final class ThreadConversationView implements Disposable {
     private javax.swing.Timer stillWaitingTimer;
     private long startedAt;
     private Runnable zoomListenerRunnable;
+    private final String draftKey;
+    private boolean draftDiscarded;
+    private boolean disposed;
 
     ThreadConversationView(@NotNull Project project,
                            @NotNull String anchor,
@@ -79,6 +82,7 @@ final class ThreadConversationView implements Disposable {
                            @NotNull Callbacks callbacks) {
         this.client = ReviewSessionService.get(project).client();
         this.anchor = anchor;
+        this.draftKey = project.getLocationHash() + "|" + anchor;
 
         JEditorPane synthesisPane = new JEditorPane("text/html", "");
         synthesisPane.setEditable(false);
@@ -145,6 +149,7 @@ final class ThreadConversationView implements Disposable {
         centerCards.setPreferredSize(new Dimension(520, 130));
 
         input = new JTextArea(INPUT_ROWS, 50);
+        input.setText(ThreadDrafts.take(draftKey));
         input.setLineWrap(true);
         input.setWrapStyleWord(true);
         // Stock JTextArea falls back to a bare Monospaced default on most
@@ -228,7 +233,8 @@ final class ThreadConversationView implements Disposable {
             String q = raw.trim();
             if (q.isEmpty()) return;
             lastQuestion.set(q);
-            input.setText("");
+            // A retry sends the last question; another one being typed stays in the box.
+            if (input.getText().trim().equals(q)) input.setText("");
             thinkingQuestion.setText("“" + truncate(q, 72) + "”");
             thinking.set(true);
             renderCurrent.run();
@@ -236,9 +242,13 @@ final class ThreadConversationView implements Disposable {
             String anchorText = anchorTextSupplier.get();
             client.postComment(anchor, q, anchorText).whenComplete((v, t) -> SwingUtilities.invokeLater(() -> {
                 if (t != null) {
+                    if (disposed) {
+                        ThreadDrafts.keep(draftKey, q);
+                        return;
+                    }
                     thinking.set(false);
                     stopElapsed.run();
-                    input.setText(q);
+                    input.setText(ThreadDrafts.afterFailure(input.getText(), q));
                     cards.show(centerCards, "error");
                 }
             }));
@@ -320,12 +330,17 @@ final class ThreadConversationView implements Disposable {
         return component;
     }
 
+    /** The user threw the half-typed question away: closing must not keep it. */
+    void discardDraft() { draftDiscarded = true; }
+
     JTextArea getInputField() {
         return input;
     }
 
     @Override
     public void dispose() {
+        disposed = true;
+        if (!draftDiscarded) ThreadDrafts.keep(draftKey, input.getText());
         client.removeListener(listener);
         if (zoomListenerRunnable != null) PanelZoom.removeListener(zoomListenerRunnable);
         stopElapsedRunnable.run();
