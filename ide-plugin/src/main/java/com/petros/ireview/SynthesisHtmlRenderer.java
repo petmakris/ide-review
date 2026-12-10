@@ -8,6 +8,7 @@ import org.commonmark.node.Document;
 import org.commonmark.node.Heading;
 import org.commonmark.node.Link;
 import org.commonmark.node.Node;
+import org.commonmark.node.Paragraph;
 import org.commonmark.node.SoftLineBreak;
 import org.commonmark.node.HardLineBreak;
 import org.commonmark.node.Text;
@@ -369,7 +370,10 @@ public final class SynthesisHtmlRenderer {
             html.raw(icon);
             html.tag("/div");
             html.tag("div", attrs("class", "verdict-text"));
-            if (headline != null) {
+            if (headline != null && !(headline instanceof Paragraph) && !(headline instanceof Heading)) {
+                // A quote that opens with code or a list has no line to lift out: show it as it is.
+                for (Node b = headline; b != null; b = b.getNext()) context.render(b);
+            } else if (headline != null) {
                 // A second "> ..." line with no blank line between is the
                 // natural way to write this, and commonmark keeps that as ONE
                 // paragraph with a line-break node in the middle rather than
@@ -383,6 +387,10 @@ public final class SynthesisHtmlRenderer {
                         context.render(inline);
                     }
                     for (Node b = subtitleParagraph; b != null; b = b.getNext()) {
+                        if (!(b instanceof Paragraph)) {
+                            context.render(b); // code keeps its text in itself, a list needs its own tag
+                            continue;
+                        }
                         for (Node inline = b.getFirstChild(); inline != null; inline = inline.getNext()) {
                             context.render(inline);
                         }

@@ -258,4 +258,13 @@ class SynthesisHtmlRendererTest {
         assertTrue(pre > 0, css);
         assertTrue(css.substring(pre, pre + 200).contains("font-family"), css.substring(pre, pre + 200));
     }
+
+    @Test
+    void codeAndListsInsideTheOpeningQuoteAreShown() {
+        String under = SynthesisHtmlRenderer.toBodyHtml("> \u2713 Correct\n>\n> ```\n> int x = 1;\n> ```\n>\n> - first\n");
+        assertTrue(under.contains("int x = 1;"), under);
+        assertTrue(under.contains("<ul>"), under);
+        String opening = SynthesisHtmlRenderer.toBodyHtml("> ```\n> int y = 2;\n> ```\n");
+        assertTrue(opening.contains("int y = 2;"), opening);
+    }
 }
