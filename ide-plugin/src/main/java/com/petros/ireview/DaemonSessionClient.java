@@ -652,6 +652,15 @@ public abstract class DaemonSessionClient<
         return false;
     }
 
+    /** The end a stream reported, applied only to the session of that stream: between the frame and
+     *  this call discovery may have attached a newer one, which must not freeze. The lock keeps an
+     *  attach from landing between the check and the latch. */
+    private void latchEndedIfCurrent(long gen) {
+        synchronized (discoveryLock) {
+            if (isCurrent(gen)) latchEnded();
+        }
+    }
+
     /** Freeze the current session read-only. One-way: only attach() clears it. */
     private void latchEnded() {
         endedLatched = true;
@@ -710,7 +719,9 @@ public abstract class DaemonSessionClient<
     private void seedThreads(String sid, long gen) {
         for (int attempt = 0; attempt < 3 && isCurrent(gen); attempt++) {
             try {
-                applyThreads(fetchThreads(sid), gen);
+                Map<String, BulkThread> fetched = fetchThreads(sid);
+                dropDeletedThreads(fetched, gen);
+                applyThreads(fetched, gen);
                 afterSeed(gen);
                 return;
             } catch (IOException | RuntimeException e) {
@@ -763,6 +774,20 @@ public abstract class DaemonSessionClient<
         }
         return new BulkThread(synthesis, (int) num(t, "version", 0), str(t, "anchor_text"),
             str(t, "title"), question, updatedAt);
+    }
+
+    /** Forgets every thread a fresh seed no longer has: it was deleted while no stream was open, so
+     *  its thread-deleted frame never came. Its version goes too, or a new thread on the same
+     *  anchor, which starts again at 1, would look already fetched and be skipped. */
+    private void dropDeletedThreads(Map<String, BulkThread> fetched, long gen) {
+        for (String anchor : new ArrayList<>(fetchedThreadVersions.keySet())) {
+            if (!isCurrent(gen)) return;
+            if (fetched.containsKey(anchor)) continue;
+            fetchedThreadVersions.remove(anchor);
+            if (threads.remove(anchor) == null) continue;
+            cacheVersion.incrementAndGet();
+            fire("onThreadDeleted", l -> notifyThreadDeleted(l, anchor));
+        }
     }
 
     /** Writes fetched threads into the cache — but only while {@code gen} is
@@ -902,7 +927,7 @@ public abstract class DaemonSessionClient<
             // every 2s until a poll notices. Hop to the polling pool:
             // latchEnded() closes the very stream this callback runs inside.
             try {
-                exec.execute(this::latchEnded);
+                exec.execute(() -> latchEndedIfCurrent(gen));
             } catch (RejectedExecutionException ex) {
                 // stop() raced us — the session is going away anyway.
             }
