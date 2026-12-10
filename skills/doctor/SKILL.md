@@ -16,6 +16,8 @@ being absent.
 ## Run it
 
 ```bash
+# In sh, whatever the user's own shell is: zsh does not split $PATH, and stops at a glob that matches nothing.
+sh <<'SH'
 MARKER="skills/doctor/doctor.sh"
 DOCTOR=""
 # 1. Every bin/ directory on PATH — covers --plugin-dir and marketplace installs.
@@ -38,12 +40,13 @@ fi
 #    plugin directory is named for the PLUGIN (ide-review); the marker
 #    file is what is matched.
 if [ -z "$DOCTOR" ]; then
-  for candidate in "$HOME"/.claude/plugins/cache/*/*/*/; do
+  for candidate in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/*/*/; do
     if [ -f "$candidate$MARKER" ]; then DOCTOR="$candidate$MARKER"; break; fi
   done
 fi
 [ -n "$DOCTOR" ] || { echo "ide-review: could not locate doctor.sh" >&2; exit 1; }
-sh "$DOCTOR"
+sh "$DOCTOR" </dev/null
+SH
 ```
 
 This scans `PATH` for directories ending in `bin/`, then checks whether the parent
