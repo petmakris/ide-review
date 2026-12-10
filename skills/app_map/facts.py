@@ -17,7 +17,8 @@ def tracked_files(repo: Path) -> List[str]:
     """What `git ls-files` lists (untracked and ignored files never count); a folder with no git is walked."""
     try:
         r = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=True)
-        return sorted(f for f in r.stdout.decode("utf-8", "replace").split("\0") if f and (repo / f).exists())
+        # A set: a path in conflict is listed once per side.
+        return sorted({f for f in r.stdout.decode("utf-8", "replace").split("\0") if f and (repo / f).exists()})
     except (OSError, subprocess.CalledProcessError):
         out = []
         for root, dirs, files in os.walk(repo):
@@ -44,7 +45,9 @@ def _gradle_settings(repo: Path) -> Optional[str]:
 
 def _gradle_modules(text: str) -> List[str]:
     names: List[str] = []
-    for m in re.finditer(r"^\s*include\b\s*\(?([^\n]*(?:,\s*\n[^\n]*)*)", text, re.M):
+    text = re.sub(r"(^|\s)(?://[^\n]*|/\*.*?\*/)", r"\1", text, flags=re.M | re.S)
+    # `include(...)` runs to its bracket; a bare `include 'a',` goes on to the next line while a line ends in a comma.
+    for m in re.finditer(r"^\s*include\b\s*((?:\([^)]*\)|(?:[^\n]*,[ \t]*\n\s*)+)?[^\n]*)", text, re.M):
         for q in re.findall(r"""["']:?([^"']+)["']""", m.group(1)):
             if q not in names:
                 names.append(q)
@@ -133,10 +136,13 @@ def _maven_modules(repo: Path):
 def _maven_edges(mods) -> List[dict]:
     by_ga = {(g, a): a for a, _d, g, _p in mods}
     edges, seen = [], set()
-    for art, _d, _g, pom in mods:
+    for art, _d, group, pom in mods:
+        own = {"${project.groupId}": group, "${pom.groupId}": group, "${groupId}": group,
+               "${project.parent.groupId}": _text(_child(pom, "parent"), "groupId")}
         deps = _child(pom, "dependencies")
         for dep in (list(deps) if deps is not None else []):
-            ga = (_text(dep, "groupId"), _text(dep, "artifactId"))
+            ga = _text(dep, "groupId")
+            ga = (own.get(ga, ga), _text(dep, "artifactId"))
             prov = by_ga.get(ga)
             if prov is None or prov == art:
                 continue

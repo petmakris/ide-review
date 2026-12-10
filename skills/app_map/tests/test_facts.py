@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,7 +48,46 @@ class Gradle(unittest.TestCase):
         self.assertIsNone(self.f["codeowners"])
 
 
+class GradleModules(unittest.TestCase):
+    def test_a_list_of_modules_over_several_lines(self):
+        self.assertEqual(facts._gradle_modules("include ':a',\n    ':b', \n    ':c:d'\nrootProject.name = 'shop'\n"),
+                         ["a", "b", "c:d"])
+        self.assertEqual(facts._gradle_modules('include(\n    ":a",\n    ":b",\n)\ninclude(":c")\n'), ["a", "b", "c"])
+
+    def test_a_comment_names_no_module(self):
+        self.assertEqual(facts._gradle_modules("include ':a', // the 'old' one\n  ':b'\n/* include ':x' */\n"
+                                               "// include ':y'\n"), ["a", "b"])
+
+
+class Conflict(unittest.TestCase):
+    def test_a_file_in_conflict_is_one_file(self):
+        # `git ls-files` lists an unmerged path once per side.
+        with tempfile.TemporaryDirectory() as t:
+            repo = h.init(Path(t) / "r")
+            h.write(repo, "a/x.txt", "base\n")
+            h.add_all(repo, commit=True)
+            h.git(repo, "checkout", "-qb", "other")
+            h.write(repo, "a/x.txt", "theirs\n")
+            h.add_all(repo, commit=True)
+            h.git(repo, "checkout", "-q", "-")
+            h.write(repo, "a/x.txt", "ours\n")
+            h.add_all(repo, commit=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                h.git(repo, "merge", "-q", "other")
+            self.assertEqual(facts.tracked_files(repo), ["a/x.txt"])
+
+
 class Maven(unittest.TestCase):
+    def test_a_dependency_that_names_the_group_by_its_property(self):
+        for prop in ("${project.groupId}", "${project.parent.groupId}"):
+            with self.subTest(prop=prop), tempfile.TemporaryDirectory() as t:
+                repo = h.maven_repo(Path(t))
+                pom = repo / "shop-app" / "pom.xml"
+                pom.write_text(pom.read_text().replace("<dependency><groupId>com.acme<", f"<dependency><groupId>{prop}<"))
+                h.add_all(repo)
+                got = sorted((e["from"], e["to"], e["config"]) for e in facts.gather(repo)["edges"])
+                self.assertEqual(got, [("shop-core", "shop-app", "compile"), ("shop-core", "shop-app", "test")])
+
     def test_modules_and_edges(self):
         with tempfile.TemporaryDirectory() as t:
             repo = h.maven_repo(Path(t))
