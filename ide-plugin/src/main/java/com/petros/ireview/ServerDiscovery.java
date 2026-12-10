@@ -54,7 +54,8 @@ final class ServerDiscovery {
     private static String connectHost(String bind) {
         return switch (bind) {
             case "0.0.0.0", "::", "[::]", "" -> DEFAULT_HOST;
-            default -> bind;
+            // An IPv6 address needs brackets in a URL, or its colons read as a port.
+            default -> bind.contains(":") && !bind.startsWith("[") ? "[" + bind + "]" : bind;
         };
     }
 }
