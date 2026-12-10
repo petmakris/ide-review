@@ -146,16 +146,19 @@ carry the full file, only changed regions plus a little context, so it
 cannot answer "what is line N today" for an arbitrary N. The working tree is
 also what's actually current at hook-fire time: `post-commit`/`post-rewrite`/
 `post-checkout` all fire only once the working tree already reflects the new
-HEAD. This inherits the original design's own simplification of never
-distinguishing an anchor's `L`/`R` side when picking which ref to read --
-both sides are resolved against the one checked-out copy of the file, same
-as the IDE panel's own live-editor read.
+HEAD. No other ref is read: only an `R` (head) anchor is re-located. An `L` (base)
+anchor names a line of the PR's base, which a local commit does not change, and
+the working tree does not hold it, so it is left where it is.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -191,7 +194,7 @@ def find_matching_sessions(cwd: str, head: str) -> list[str]:
     branch (from its own `__meta__` item) equals `head`.
 
     The daemon's session rows carry no head-branch field of their own
-    (`_row()`'s shape is `{sid, slug, kind, cwd, title, url}`) -- that lives
+    (`_row()`'s shape is `{sid, slug, kind, cwd, title, state, url}`) -- that lives
     only in the `__meta__` item Task 1's `push.py` writes, so each candidate
     needs its own `get_items` round trip. A session with no `__meta__` item
     yet (never successfully pushed) is skipped, not an error -- same
@@ -204,8 +207,8 @@ def find_matching_sessions(cwd: str, head: str) -> list[str]:
     matches: list[str] = []
     for row in rows:
         sid = row.get("sid")
-        if not sid:
-            continue
+        if not sid or row.get("state", "live") != "live":
+            continue  # the daemon lists ended sessions too
         try:
             items = wc.get_items(sid, kind=KIND)
         except Exception:
@@ -281,10 +284,25 @@ def _migrate_thread(sid: str, old_anchor: str, new_anchor: str, thread: dict,
     wc.delete_thread(sid, old_anchor, kind=KIND)
 
 
+def _tell_orphaned(sid: str, anchor: str, thread: dict, out: "_Outcome", *,
+                   reason: str = "stale", attempted_anchor: str | None = None) -> None:
+    """`_emit_orphaned`, unless an earlier resync already said exactly this."""
+    notice = [reason, attempted_anchor]
+    if out.told.get(anchor) != notice:
+        _emit_orphaned(sid, anchor, thread, reason=reason, attempted_anchor=attempted_anchor)
+    out.notices[anchor] = notice
+    out.orphaned.append(anchor)
+
+
 class _Outcome:
     """What one resync did to each thread, in the order it happened."""
 
-    def __init__(self) -> None:
+    def __init__(self, told: dict | None = None) -> None:
+        # anchor -> [reason, attempted anchor] of every thread orphaned: what Claude was told by the resyncs before
+        # this one (kept in `__meta__`), and what holds now. Each notice wakes the Claude session, so the same one is
+        # sent once, not on every commit that finds the thread where it was.
+        self.told: dict = told or {}
+        self.notices: dict[str, list] = {}
         self.migrated: list[str] = []
         self.orphaned: list[str] = []
         self.failed_threads: list[str] = []
@@ -301,8 +319,11 @@ def _file_reader(cwd: str):
     def lines_for(path: str) -> list[str] | None:
         if path not in cache:
             try:
-                cache[path] = (Path(cwd) / path).read_text().splitlines()
-            except (OSError, UnicodeDecodeError):
+                # Lines as an editor counts them: `splitlines()` also cuts at a form feed or U+2028. A file that
+                # is not UTF-8 is still there.
+                cache[path] = (Path(cwd) / path).read_text(
+                    encoding="utf-8", errors="replace").split("\n")
+            except (OSError, ValueError):
                 cache[path] = None
         return cache[path]
 
@@ -335,6 +356,8 @@ def _naive_targets(threads: dict, lines_for, out: _Outcome
         if parsed is None:
             continue  # not a locatable path:side:line anchor -- leave alone
         path, side, start, end = parsed
+        if side == "L":
+            continue  # a line of the PR's base: not in the working tree, and no local change moves it
         anchor_text = thread.get("anchor_text") or ""
 
         try:
@@ -542,8 +565,7 @@ def _emit_orphans_and_heal(sid: str, threads: dict, raw_target: dict[str, str],
         thread = threads[anchor]
         try:
             if anchor in stale_anchors:
-                _emit_orphaned(sid, anchor, thread)
-                out.orphaned.append(anchor)
+                _tell_orphaned(sid, anchor, thread, out)
             elif anchor in collision_targets:
                 # Writing this thread's messages into `tgt` would silently
                 # interleave them into an unrelated conversation -- worse
@@ -552,9 +574,8 @@ def _emit_orphans_and_heal(sid: str, threads: dict, raw_target: dict[str, str],
                 # rather than just this thread's own. Orphan it at its OLD
                 # anchor instead (audit trail preserved, nothing merged) and
                 # say where it would have gone.
-                _emit_orphaned(sid, anchor, thread, reason="collision",
-                              attempted_anchor=collision_targets[anchor])
-                out.orphaned.append(anchor)
+                _tell_orphaned(sid, anchor, thread, out, reason="collision",
+                               attempted_anchor=collision_targets[anchor])
                 out.collided.append(anchor)
             elif anchor in resumable:
                 tgt = resumable[anchor]
@@ -636,9 +657,8 @@ def _orphan_cycles(sid: str, threads: dict, remaining: dict[str, str],
     """
     if remaining and not out.failed_threads:
         for anchor, tgt in remaining.items():
-            _emit_orphaned(sid, anchor, threads[anchor], reason="cycle",
-                          attempted_anchor=tgt)
-            out.orphaned.append(anchor)
+            _tell_orphaned(sid, anchor, threads[anchor], out, reason="cycle",
+                           attempted_anchor=tgt)
             out.cycled.append(anchor)
 
 
@@ -696,7 +716,7 @@ def resync(sid: str, cwd: str) -> dict:
 
     try:
         diff_text, gh_meta = diff_module.fetch_pr_diff(pr_ref, cwd)
-        diff_text, _ = drop_unreviewable(diff_text)
+        diff_text, omitted = drop_unreviewable(diff_text)
     except Exception as e:
         summary["diff_fetch_failed"] = True
         summary["error"] = f"gh fetch failed: {e}"
@@ -708,7 +728,7 @@ def resync(sid: str, cwd: str) -> dict:
         summary["error"] = f"could not read threads: {e}"
         return summary
 
-    out = _Outcome()
+    out = _Outcome(meta_item.get("orphaned"))
     raw_target, stale_anchors = _naive_targets(threads, _file_reader(cwd), out)
     resumable, heal_targets = _heal_fragments(threads, raw_target)
     movers, collision_targets = _resolve_collisions(
@@ -736,6 +756,8 @@ def resync(sid: str, cwd: str) -> dict:
         "base": gh_meta.get("baseRefName", meta_item.get("base", "")),
         "head_oid": gh_meta.get("headRefOid", ""),
         "fetched_at": int(time.time()),
+        "omitted_files": omitted,
+        "orphaned": out.notices,
     }
     wc.put_items(sid, {DIFF_ANCHOR: diff_text, META_ANCHOR: new_meta},
                 kind=KIND, replace=True)
@@ -781,11 +803,17 @@ def main(argv=None) -> int:
         ).strip()
         if not branch:
             return 0
-        for sid in find_matching_sessions(cwd, branch):
-            try:
-                resync(sid, cwd)
-            except Exception:
-                continue
+        # One at a time: `git commit --amend` fires post-commit and post-rewrite together, and two resyncs working
+        # from the same snapshot undo each other's moves and send every notice twice.
+        lock = Path(tempfile.gettempdir()) / ("ide-review-sync-%d-%s.lock" % (
+            os.getuid(), hashlib.sha1(cwd.encode("utf-8", "replace")).hexdigest()[:16]))
+        with open(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            for sid in find_matching_sessions(cwd, branch):
+                try:
+                    resync(sid, cwd)
+                except Exception:
+                    continue
         return 0
     except Exception:
         return 0

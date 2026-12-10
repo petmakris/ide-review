@@ -26,6 +26,7 @@ set -eu
 REPO_ROOT_ARG="${1:?usage: install_hooks.sh <repo-root>}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+COMMAND="PYTHONPATH=\"$PLUGIN_ROOT\" uv run -q --no-project --with 'webcompanion>=1.2' python -m skills.ask_diff.sync >/dev/null 2>&1 &"
 MARKER="# claude-annotate: skills.ask_diff.sync"
 
 REPO_ROOT="$(cd "$REPO_ROOT_ARG" && git rev-parse --show-toplevel 2>/dev/null)" || {
@@ -33,7 +34,8 @@ REPO_ROOT="$(cd "$REPO_ROOT_ARG" && git rev-parse --show-toplevel 2>/dev/null)" 
     exit 1
 }
 
-GIT_DIR="$(cd "$REPO_ROOT" && git rev-parse --git-dir)"
+# The common dir: a linked worktree's own git dir is .git/worktrees/<name>, and its hooks are the main checkout's.
+GIT_DIR="$(cd "$REPO_ROOT" && git rev-parse --git-common-dir)"
 case "$GIT_DIR" in
     /*) : ;;
     *) GIT_DIR="$REPO_ROOT/$GIT_DIR" ;;
@@ -59,8 +61,30 @@ mkdir -p "$HOOKS_DIR"
 
 for hook in post-commit post-rewrite post-checkout; do
     hook_path="$HOOKS_DIR/$hook"
+    if [ -L "$hook_path" ]; then
+        echo "install_hooks.sh: $hook_path links to another file — left alone, so live sync does not run on $hook." >&2
+        continue
+    fi
     if [ -f "$hook_path" ] && grep -qF "$MARKER" "$hook_path" 2>/dev/null; then
-        continue  # already installed -- idempotent no-op
+        # Installed. The line below the marker names the plugin's folder, which an update of the plugin moves: a line
+        # that names another folder is replaced, or the hook would fail on every commit without a word.
+        grep -qxF "$COMMAND" "$hook_path" && continue
+        tmp="$(mktemp)"
+        MARKER="$MARKER" COMMAND="$COMMAND" awk '
+            after { after = 0; if ($0 ~ /skills[.]ask_diff[.]sync/) { print ENVIRON["COMMAND"]; next } }
+            $0 == ENVIRON["MARKER"] { after = 1 }
+            { print }' "$hook_path" > "$tmp"
+        cat "$tmp" > "$hook_path"  # keeps the file's mode
+        rm -f "$tmp"
+        continue
+    fi
+    if [ -f "$hook_path" ]; then
+        case "$(head -n 1 "$hook_path")" in
+            '#!'*sh|'#!'*sh' '*) : ;;
+            '#!'*)
+                echo "install_hooks.sh: $hook_path is not a shell script — left alone, so live sync does not run on $hook." >&2
+                continue ;;
+        esac
     fi
     if [ ! -f "$hook_path" ]; then
         printf '#!/bin/sh\n' > "$hook_path"
@@ -68,7 +92,7 @@ for hook in post-commit post-rewrite post-checkout; do
     {
         echo ""
         echo "$MARKER"
-        echo "PYTHONPATH=\"$PLUGIN_ROOT\" uv run -q --no-project --with 'webcompanion>=1.2' python -m skills.ask_diff.sync >/dev/null 2>&1 &"
+        printf '%s\n' "$COMMAND"
     } >> "$hook_path"
     chmod +x "$hook_path"
 done

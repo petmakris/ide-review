@@ -161,6 +161,21 @@ class Check(Base):
         self.assertEqual(code, 2)
         self.assertEqual(len(err.strip().splitlines()), 1)
 
+    def test_a_malformed_source_is_one_line_that_names_the_fault(self):
+        ok = source()["parts"]
+        for change, want in [({"parts": [{"paths": ["/svc/"]}]}, "parts[0]"),
+                             ({"parts": ok + [{"id": None}]}, "parts[3]"),
+                             ({"parts": ok + ["web"]}, "parts[3]"),
+                             ({"parts": [{"id": "svc", "paths": "/svc/"}]}, "paths"),
+                             ({"parts": {"svc": ["/svc/"]}}, "parts"),
+                             ({"details": {"svc": None}}, "details.svc"),
+                             ({"details": []}, "details")]:
+            with self.subTest(change=change):
+                self.ready(dict(source(), **change))
+                code, out, err = run("check", "shop")
+                self.assertEqual((code, out, err.count("\n")), (2, "", 1))
+                self.assertIn(want, err)
+
     def test_a_name_that_climbs_out_is_refused(self):
         code, _, err = run("check", "../x")
         self.assertEqual(code, 2)

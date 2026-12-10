@@ -37,6 +37,7 @@ if ! git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then  # a l
   echo "not a checkout: $REPO" >&2
   exit 2
 fi
+REPO="$(cd "$REPO" && pwd)"  # VS Code and the extension's log know a folder by its absolute path only
 
 resolve() {
   git -C "$REPO" rev-parse --verify --quiet "$1^{commit}" || true
@@ -386,6 +387,10 @@ print(json.dumps({"items": {"__meta__": {
       if [[ -n "${WC_STATE_DIR:-}" ]]; then
         if $WORKTREE; then
           git -C "$REPO" diff --no-color "$BASE_SHA" > "$WC_STATE_DIR/diff.patch" 2>/dev/null || true
+          # `git diff` leaves out the files git has never been told about, which the editor shows.
+          git -C "$REPO" ls-files --others --exclude-standard -z | while IFS= read -r -d '' f; do
+            git -C "$REPO" diff --no-color --no-index -- /dev/null "$f" >> "$WC_STATE_DIR/diff.patch" 2>/dev/null || true
+          done
         else
           git -C "$REPO" diff --no-color "$BASE_SHA..$HEAD_SHA" > "$WC_STATE_DIR/diff.patch" 2>/dev/null || true
         fi
@@ -400,6 +405,15 @@ print(json.dumps({"items": {"__meta__": {
       # webcompanion being unreachable above already logged its own message and there is
       # no sid to add.
       if [[ -n "${WC_SID:-}" ]]; then
+        # `webcompanion push` names no Claude session, so the daemon would have nobody to wake when a question is
+        # asked. A session that cannot be woken is said, not fatal: the question stays queued.
+        "$(dirname "${BASH_SOURCE[0]}")/../../bin/ide-review-run" python -c '
+import sys
+from webcompanion import api
+note = api.wake_to(sys.argv[1], kind="show-diff").get("note")
+if note:
+    print("  comments will not wake Claude: " + note)
+' "$WC_SID" 2>/dev/null || echo "  comments will not wake Claude: the daemon did not take this session" >&2
         SID_URI=$(REPO="$REPO" BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" TITLE="$TITLE" \
           EXTENSION_ID="$EXTENSION_ID" WC_SID="$WC_SID" python3 -c '
 import os, urllib.parse

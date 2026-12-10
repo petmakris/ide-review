@@ -193,6 +193,13 @@ def test_push_leaves_minified_files_out_of_the_review():
     assert res["omitted_files"] == ["docs/redoc.js"]
 
 
+def test_an_omitted_file_with_a_greek_name_is_named_readably():
+    # git writes a name outside ASCII in quotes with octal bytes.
+    sec = ('diff --git "a/docs/\\316\\261 1.js" "b/docs/\\316\\261 1.js"\n+'
+           + "x" * (push.MINIFIED_LINE_CHARS + 1) + "\n")
+    assert push.drop_unreviewable(sec) == ("", ["docs/\u03b1 1.js"])
+
+
 def test_the_hard_limit_fits_the_daemons_item_limit():
     # webcompanion items.py refuses a payload over 2 MB.
     assert push.MAX_DIFF_BYTES < 2 * 1024 * 1024

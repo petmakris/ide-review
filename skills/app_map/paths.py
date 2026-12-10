@@ -12,6 +12,7 @@ from typing import List, Optional
 
 @lru_cache(maxsize=4096)
 def _regex(pattern: str) -> "re.Pattern[str]":
+    pattern = pattern.strip()
     folder = pattern.endswith("/")
     anchored = pattern.startswith("/") or "/" in pattern[:-1]
     core = pattern.strip("/")

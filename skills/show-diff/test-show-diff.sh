@@ -73,7 +73,13 @@ case "${1:-}" in
     ;;
 esac
 STUB
-chmod +x "$BIN/code" "$BIN/open" "$BIN/osascript" "$BIN/webcompanion"
+# The script names the Claude session to wake through ide-review-run, which runs under uv. This stub keeps the test off
+# a live daemon and records what it was asked.
+cat > "$BIN/uv" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SHOW_DIFF_TEST_UV"
+STUB
+chmod +x "$BIN/code" "$BIN/open" "$BIN/osascript" "$BIN/webcompanion" "$BIN/uv"
 export PATH="$BIN:$PATH"
 
 # --- a server with a branch, and a clone that has never fetched it ----------------------
@@ -97,6 +103,7 @@ git -C "$CLONE" config user.email t@t; git -C "$CLONE" config user.name t
 echo three > "$CLONE/c.txt"; git -C "$CLONE" add -A; git -C "$CLONE" commit -qm three
 
 export SHOW_DIFF_TEST_WINDOW="clone"
+export SHOW_DIFF_TEST_UV="$WORK/uv.txt"
 export SHOW_DIFF_TEST_URIS="$WORK/uris.txt"
 export SHOW_DIFF_HISTORY="$WORK/reviews.jsonl"
 export PMDIFF_LOG="$WORK/pmdiff.log"
@@ -192,6 +199,23 @@ mkdir -p "$WORK/wt"; git -C "$CLONE" worktree add -q "$WORK/wt/clone" HEAD
 wt_out="$("$SCRIPT" "$WORK/wt/clone" master HEAD 2>&1)"; wt_rc=$?
 assert_eq "0" "$wt_rc" "a linked worktree opens like a clone"
 case "$wt_out" in *"not a checkout"*) FAIL=$((FAIL+1)); echo "FAIL: refused a linked worktree";; *) PASS=$((PASS+1));; esac
+
+# --- 13. the Claude session to wake is named to the daemon --------------------------------
+wc_sid="$(printf '%s\n' "$wc_out" | sed -n 's/^WC_SID=//p' | tail -1)"
+assert_contains "$(cat "$SHOW_DIFF_TEST_UV")" "wake_to" "the session is named to the daemon"
+assert_contains "$(cat "$SHOW_DIFF_TEST_UV")" "$wc_sid" "with the sid of the diff"
+
+# --- 14. a checkout named by a relative path -----------------------------------------------
+# VS Code and the extension's log know it by its absolute path only.
+rel_out="$(cd "$CLONE" && "$SCRIPT" . master under-review 2>&1)"; rel_rc=$?
+assert_eq "0" "$rel_rc" "a relative checkout opens"
+assert_contains "$rel_out" "checkout  $CLONE" "it is named by its absolute path"
+
+# --- 15. the saved patch of a working tree holds its new files too --------------------------
+printf 'brand new\n' > "$CLONE/new file.txt"
+wt_out="$("$SCRIPT" "$CLONE" HEAD --worktree 2>&1)"
+wt_dir="$(printf '%s\n' "$wt_out" | sed -n 's/^WC_STATE_DIR=//p' | tail -1)"
+assert_contains "$(cat "$wt_dir/diff.patch" 2>/dev/null)" "+brand new" "an untracked file is in diff.patch"
 
 echo
 echo "passed $PASS, failed $FAIL"

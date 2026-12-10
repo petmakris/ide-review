@@ -106,6 +106,12 @@ def test_main_reports_validation_errors_and_exits_nonzero(tmp_path, capsys):
     assert "failed validation" in capsys.readouterr().err
 
 
+def test_main_reports_a_missing_document_in_one_line(tmp_path, capsys):
+    rc = push.main(["--steps", str(tmp_path / "gone.json"), "--cwd", "/repo"])
+    err = capsys.readouterr().err
+    assert rc == 1 and err.startswith("walkthrough push: ") and "gone.json" in err
+
+
 def test_main_reports_daemon_unreachable_and_exits_nonzero(tmp_path, capsys):
     steps_path = tmp_path / "steps.json"
     steps_path.write_text(json.dumps(MINIMAL_STEPS))

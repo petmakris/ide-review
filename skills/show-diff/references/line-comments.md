@@ -1,39 +1,33 @@
 # show-diff — questions on a diff line
 
-Read this when the script's output included a `WC_SID=` line (comments are
-live for this diff in VS Code), and again whenever a task-notification's first
-stdout line is a `WEBCOMPANION_*` banner for a `skill=show-diff` session. It
-covers arming the watcher, answering a question on a line, and ending the
+Read this when a message from webcompanion arrives whose first line is a
+`WEBCOMPANION_*` banner for a `skill=show-diff` session, or when the user asks
+about comments on a diff whose script output included a `WC_SID=` line. It
+covers how a question reaches you, answering one on a line, and ending the
 review. The rule in SKILL.md's "Never summarise the diff" still governs the
 turn the diff opens; it does not reach an answer to a question the user asked.
 
-## Arm the watcher
+## How a question reaches you
 
-If the script's output included a `WC_SID=` line, comments are live for this
-diff in VS Code. Arm a watcher immediately, in the same turn:
+Nothing to arm: no watcher, no `Monitor`. The script named this session to the
+daemon, which wakes it with a message each time a question is asked on a diff
+line in VS Code. The message's first line is
+`WEBCOMPANION_EVENT skill=show-diff sid=<sid> event_id=<id>`.
+When the script printed `comments will not wake Claude: ...`, relay that line.
 
-```bash
-Monitor: command = "webcompanion watch --kind show-diff --sid <WC_SID>", persistent = true
-description: "show-diff-review sid=<WC_SID>"
-```
-
-The watcher prints the same banners `ask_diff`'s watcher does:
-`WEBCOMPANION_EVENT skill=show-diff sid=<sid> event_id=<id>` (followed by
-`---payload---`, the event JSON, `---end---`), `WEBCOMPANION_FINISHED`,
-`WEBCOMPANION_CANCELLED`, `WEBCOMPANION_DROPPED`. Each wakes you once; the
-watcher stays alive across many questions until the session ends.
+While this session is not running, the daemon keeps every question. After a
+resume, run `webcompanion watch --kind show-diff --sid <sid>` with
+`run_in_background: true`: it prints each question still queued, oldest first.
 
 If the script's output had no `WC_SID=` line, `webcompanion` was
-unreachable — the diff is open read-only and there is nothing to arm.
+unreachable and the diff is open read-only.
 
 ## Mode D — answering a question on a diff line
 
-You wake here when a task-notification's first stdout line is one of the
-`WEBCOMPANION_*` banners above, for a `skill=show-diff` session. A
-`WEBCOMPANION_DROPPED` banner (see the banner list under "Arm the watcher")
-means step 6 below never happened for an earlier event — the watcher gave up
-re-emitting it — so tell the user plainly that a question went unanswered and
-ask them to re-ask it on the line, rather than trying to reconstruct it.
+A `WEBCOMPANION_DROPPED` banner, which only a watcher prints, means an event
+went unanswered through every re-emit: tell the user plainly that a question
+was dropped and ask them to re-ask it on the line, rather than trying to
+reconstruct it.
 
 1. **Parse the banner** for `sid` and `event_id`. Read the event with
    `webcompanion event --sid <sid> --event-id <event_id>`, never from the notification body,
@@ -66,24 +60,26 @@ ask them to re-ask it on the line, rather than trying to reconstruct it.
    bug, flag it and suggest a fix as a code block — never modify the
    checkout itself, this is a read-only review view exactly like
    `ask_diff`.
-5. **Write the answer to a file, then post it** — never interpolate the
-   answer into a shell command; it may contain backticks, quotes, or
-   `$(...)`:
+5. **Write the answer to a file with `Write`, then post it** — never
+   interpolate the answer into a shell command; it may contain backticks,
+   quotes, or `$(...)`:
 
    ```bash
-   webcompanion reply --sid <sid> --anchor "<anchor>" --text <path-to-answer-file>
+   ide-review-run python -c "
+   import pathlib
+   from webcompanion import api as wc
+   wc.append_thread('<sid>', '<anchor>', pathlib.Path('<path-to-answer-file>').read_text(),
+                    kind='show-diff', role='agent', source_event_id='<event_id>')
+   "
    ```
-6. **Ack the event.** `webcompanion watch` is blocked waiting for this event's
-   ack file — up to 30 minutes — and re-emits the same `WEBCOMPANION_EVENT`
-   (and wakes you again) up to twice more if it never sees one, so this step
-   is not optional cleanup:
+
+   `source_event_id` makes a second delivery of the same event a no-op.
+6. **Ack the event**, only after step 5 succeeds — an ack written before the
+   reply lands would mark the question answered when it is not:
 
    ```bash
    webcompanion ack --sid <sid> --event-id <event_id>
    ```
-
-   Do this only after step 5 succeeds — an ack written before the reply lands
-   would mark the question answered when it is not.
 
 ## Ending the review
 
@@ -95,4 +91,4 @@ end the session:
 webcompanion end --sid <sid>
 ```
 
-The watcher prints `WEBCOMPANION_FINISHED` and exits on its own.
+Nothing arrives after it: an end Claude makes itself sends no message.

@@ -70,3 +70,11 @@ def test_rejects_bad_kind():
     doc = good_doc()
     doc["kind"] = "vibes"
     assert any("kind" in e for e in steps_module.validate(doc))
+
+
+def test_a_list_where_a_word_belongs_is_a_problem_and_not_a_crash():
+    doc = good_doc()
+    doc["kind"] = ["explain"]
+    doc["steps"][0]["role"] = ["seam"]
+    errors = steps_module.validate(doc)
+    assert any("kind" in e for e in errors) and any("role" in e for e in errors)

@@ -54,7 +54,39 @@ def load_source(name: str) -> dict:
         raise Fail(f"{f} is not valid JSON: {e}")
     if not isinstance(src, dict):
         raise Fail(f"{f} must hold a JSON object")
+    fault = source_fault(src)
+    if fault:
+        raise Fail(f"{f}: {fault}")
     return src
+
+
+def source_fault(src: dict) -> Optional[str]:
+    """What in source.json has not the shape every check below reads, or None."""
+    def parts_fault(owner: dict, where: str) -> Optional[str]:
+        parts = owner.get("parts") or []
+        if not isinstance(parts, list):
+            return f"{where} must be a list"
+        for i, p in enumerate(parts):
+            if not isinstance(p, dict) or not isinstance(p.get("id"), str):
+                return f"{where}[{i}] must be an object with an id"
+            ps = p.get("paths") or []
+            if not isinstance(ps, list) or not all(isinstance(x, str) for x in ps):
+                return f"{where}[{i}] ({p['id']}): paths must be a list of text"
+        return None
+
+    fault = parts_fault(src, "parts")
+    if fault:
+        return fault
+    details = src.get("details") or {}
+    if not isinstance(src.get("details", {}), (dict, type(None))):
+        return "details must be an object"
+    for k, d in details.items():
+        if not isinstance(d, dict):
+            return f"details.{k} must be an object"
+        fault = parts_fault(d, f"details.{k}.parts")
+        if fault:
+            return fault
+    return None
 
 
 def find_repo(src: dict, flag: Optional[str]) -> Path:

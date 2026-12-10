@@ -88,18 +88,14 @@ calls.
 
 ## Install the live-sync git hooks
 
-Run this once per repo clone, at the top of every invocation — cheap to check, so it is transparently repeated
-whenever it turns out to be missing rather than assumed done from a prior
-run:
+Run this at the top of every invocation. It changes nothing when the hooks are there and name this copy of the
+plugin; a hook left by an older copy is pointed at this one:
 
 ```bash
-HOOKS_DIR="$(git -C "$PWD" rev-parse --git-path hooks 2>/dev/null)"
-if [ -n "$HOOKS_DIR" ] && ! grep -qF "# claude-annotate: skills.ask_diff.sync" "$HOOKS_DIR/post-commit" 2>/dev/null; then
-  "$(ide-review-run root)/skills/ask_diff/install_hooks.sh" "$PWD"
-fi
+"$(ide-review-run root)/skills/ask_diff/install_hooks.sh" "$PWD"
 ```
 
-`install_hooks.sh` is idempotent and never overwrites a hook. If it refuses, it prints why and exits 0: say so in one sentence and continue, without live sync for this repo. [`references/live-sync-hooks.md`](references/live-sync-hooks.md) says what the hooks do.
+`install_hooks.sh` is idempotent and never overwrites a hook. If it refuses one, it prints why and exits 0: say so in one sentence and continue, without live sync on that hook. [`references/live-sync-hooks.md`](references/live-sync-hooks.md) says what the hooks do.
 
 ## Push the diff and create a session
 

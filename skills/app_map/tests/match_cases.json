@@ -44,7 +44,8 @@
     {"pattern": "README.md", "path": "docs/README.md", "match": true},
     {"pattern": "a?c.txt", "path": "abc.txt", "match": true},
     {"pattern": "a?c.txt", "path": "a/c.txt", "match": false},
-    {"pattern": "file.name", "path": "fileXname", "match": false}
+    {"pattern": "file.name", "path": "fileXname", "match": false},
+    {"pattern": " /docs/ ", "path": "docs/a.md", "match": true}
   ],
   "last_match_wins": [
     {"rules": ["/svc/", "/svc/src/**/java/com/acme/svc/orders/**"], "path": "svc/src/main/java/com/acme/svc/orders/A.java", "winner": 1},

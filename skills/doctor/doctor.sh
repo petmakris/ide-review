@@ -186,9 +186,17 @@ if [ -f "$check" ] && command -v python3 >/dev/null 2>&1; then
   root="$(cd "$(dirname "$0")/../.." && pwd)"
   printf '\nsettings\n'
   report="$(python3 "$check" "$root" 2>&1)"; status=$?
-  # Its last line (ok, or the fault count) is said by the ok or FAIL line below.
-  printf '%s\n' "$report" | sed -e '$d' -e 's/^/  /'
-  if [ "$status" -eq 0 ]; then
+  # Its last line (ok, or the fault count) is said by the ok or FAIL line below. Any other last line is a check that
+  # did not run, such as a settings.json that does not parse: the whole of it is the reason.
+  case "$status:$(printf '%s\n' "$report" | sed -n '$p')" in
+    0:*|*" fault(s)") checked=1 ;;
+    *) checked="" ;;
+  esac
+  printf '%s\n' "$report" | if [ -n "$checked" ]; then sed -e '$d' -e 's/^/  /'; else sed -e 's/^/  /'; fi
+  if [ -z "$checked" ]; then
+    fail "settings — could not be checked, for the reason above"
+    fix "A settings.json that is not valid JSON is the usual one: mend the file it names."
+  elif [ "$status" -eq 0 ]; then
     ok "settings — every value is valid"
   else
     fail "settings — a value above is marked FAULT"

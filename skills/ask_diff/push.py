@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 
@@ -72,6 +73,18 @@ MAX_DIFF_BYTES = 2 * 1024 * 1024 - 64 * 1024
 MINIFIED_LINE_CHARS = 2000
 
 
+def _section_path(header: str) -> str:
+    """The new path in a `diff --git a/... b/...` line. git quotes a name with odd characters and writes each byte
+    outside ASCII in octal."""
+    m = re.search(r' "b/((?:[^"\\]|\\.)*)"$', header)
+    if m:
+        return re.sub(rb"\\([0-7]{3}|.)", lambda b: bytes([int(b[1], 8)]) if len(b[1]) == 3
+                      else {b"t": b"\t", b"n": b"\n"}.get(b[1], b[1]),
+                      m[1].encode("utf-8")).decode("utf-8", "replace")
+    head = header.split(" b/", 1)
+    return head[1] if len(head) == 2 else head[0]
+
+
 def drop_unreviewable(diff_text: str) -> tuple[str, list[str]]:
     """Remove every file section that carries a minified line.
 
@@ -87,8 +100,7 @@ def drop_unreviewable(diff_text: str) -> tuple[str, list[str]]:
     kept, dropped = [], []
     for sec in sections:
         if any(len(l) > MINIFIED_LINE_CHARS for l in sec):
-            head = sec[0].rstrip("\n").split(" b/", 1)
-            dropped.append(head[1] if len(head) == 2 else head[0])
+            dropped.append(_section_path(sec[0].rstrip("\r\n")))
         else:
             kept.append("".join(sec))
     return "".join(kept), dropped

@@ -30,7 +30,7 @@ def validate(doc: dict) -> list[str]:
         return ["document must be an object"]
     if not isinstance(doc.get("question"), str) or not doc["question"].strip():
         errors.append("question must be a non-empty string")
-    if doc.get("kind") not in DOC_KINDS:
+    if doc.get("kind") not in sorted(DOC_KINDS):  # a list, so a value that cannot be hashed is a problem, not a crash
         errors.append(f"kind must be one of {sorted(DOC_KINDS)}")
     if not isinstance(doc.get("generated_ts"), int) or doc["generated_ts"] <= 0:
         errors.append("generated_ts must be a positive integer")
@@ -64,7 +64,7 @@ def validate(doc: dict) -> list[str]:
         snippet = s.get("snippet")
         if not isinstance(snippet, str) or not snippet.strip():
             errors.append(f"{where} snippet must be non-empty (it anchors the step)")
-        if s.get("role") not in STEP_ROLES:
+        if s.get("role") not in sorted(STEP_ROLES):
             errors.append(f"{where} role must be one of {sorted(STEP_ROLES)}")
         markdown = s.get("markdown")
         if not isinstance(markdown, str) or not markdown.strip():

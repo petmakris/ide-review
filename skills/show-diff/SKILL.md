@@ -179,12 +179,12 @@ The two tools this skill exists to drive:
 ## Questions on a diff line
 
 If the script's output included a `WC_SID=` line, comments are live for this
-diff in VS Code: **`Read` `references/line-comments.md` and arm the watcher it
-describes in the same turn.** Read it again whenever a task-notification's
-first stdout line is a `WEBCOMPANION_*` banner for a `skill=show-diff` session —
-it covers answering the question, replying, acking and ending the review. With
-no `WC_SID=` line, `webcompanion` was unreachable: the diff is open read-only
-and there is nothing to arm.
+diff in VS Code, and there is nothing to arm: a question reaches this session
+as a message from webcompanion. **`Read` `references/line-comments.md`** when
+such a message's first line is a `WEBCOMPANION_*` banner for a
+`skill=show-diff` session — it covers answering the question, replying, acking
+and ending the review. With no `WC_SID=` line, `webcompanion` was unreachable:
+the diff is open read-only.
 
 ## Never summarise the diff
 
