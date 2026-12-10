@@ -1403,6 +1403,14 @@ def test_find_matching_sessions_matches_on_recorded_head(monkeypatch):
     mock_list.assert_called_once_with("/repo", "interactive-review")
 
 
+def test_find_matching_sessions_leaves_ended_sessions_alone():
+    # The daemon lists them too: every past review of the branch would be fetched again on each commit.
+    rows = [{"sid": "s1", "state": "finished"}, {"sid": "s2", "state": "live"}, {"sid": "s3", "state": "cancelled"}]
+    with patch("skills.ask_diff.sync.wc.list_sessions", return_value=rows), \
+         patch("skills.ask_diff.sync.wc.get_items", return_value=_meta_items(head="b")):
+        assert sync.find_matching_sessions("/repo", "b") == ["s2"]
+
+
 def test_find_matching_sessions_returns_every_match(monkeypatch):
     rows = [{"sid": "s1"}, {"sid": "s2"}]
     items_by_sid = {
@@ -1487,3 +1495,90 @@ def test_main_swallows_a_git_failure(tmp_path):
     with patch("skills.ask_diff.sync.subprocess.check_output",
               side_effect=subprocess.CalledProcessError(128, ["git"])):
         assert sync.main([]) == 0
+
+
+# ---------------------------------------------------------------------------
+# What a local change must not do: move a base-side thread, misread a file,
+# repeat a notice, or run twice at once.
+# ---------------------------------------------------------------------------
+
+def _seeded(monkeypatch, anchor, anchor_text):
+    fake = _FakeDaemon()
+    fake.items["s1"] = _meta_items()
+    fake.threads["s1"] = {anchor: {
+        "anchor": anchor, "version": 1, "title": "T", "anchor_text": anchor_text,
+        "messages": [{"text": "a reply", "role": "agent", "ts": 1, "source_event_id": "e1"}]}}
+    fake.patch_all(monkeypatch)
+    return fake
+
+
+def _resync(tmp_path, diff="D"):
+    with patch("skills.ask_diff.sync.diff_module.fetch_pr_diff", return_value=(diff, SAMPLE_GH_META)):
+        return sync.resync("s1", str(tmp_path))
+
+
+def test_resync_leaves_a_thread_on_the_base_side_alone(tmp_path, monkeypatch):
+    # A removed line is not in the working tree, so looking for it there orphaned the thread on every commit, or
+    # moved it onto a head line when the code had only moved.
+    (tmp_path / "x.py").write_text("new\n" * 9 + "removed()\n")
+    fake = _seeded(monkeypatch, "x.py:L:3", "removed()")
+    res = _resync(tmp_path)
+    assert res["ok"] and not res["orphaned"] and not res["migrated"]
+    assert list(fake.threads["s1"]) == ["x.py:L:3"] and fake.events == []
+
+
+@pytest.mark.parametrize("head", [b"a\x0cb\n", "caf\u00e9\n".encode("latin-1"), "a\u2028b\n".encode(),
+                                  b"one\r\ntwo\r\n"[:5]])
+def test_resync_counts_lines_as_the_ide_does(tmp_path, monkeypatch, head):
+    # A form feed or U+2028 is no line end in an editor, and a file that is not UTF-8 is still there.
+    (tmp_path / "x.py").write_bytes(head + b"foo()\n")
+    fake = _seeded(monkeypatch, "x.py:R:2", "foo()")
+    res = _resync(tmp_path)
+    assert res["ok"] and not res["orphaned"] and not res["migrated"]
+    assert list(fake.threads["s1"]) == ["x.py:R:2"]
+
+
+def test_resync_tells_claude_once_about_a_thread_it_cannot_keep(tmp_path, monkeypatch):
+    # Each event wakes the Claude session, and every later commit finds the same thread stale again.
+    (tmp_path / "x.py").write_text("other\n")
+    fake = _seeded(monkeypatch, "x.py:R:1", "foo()")
+    assert _resync(tmp_path)["orphaned"] == ["x.py:R:1"]
+    assert _resync(tmp_path)["orphaned"] == ["x.py:R:1"]
+    assert len(fake.events) == 1
+    # Found again, then lost again: that is news.
+    (tmp_path / "x.py").write_text("foo()\n")
+    assert _resync(tmp_path)["orphaned"] == []
+    (tmp_path / "x.py").write_text("other\n")
+    _resync(tmp_path)
+    assert len(fake.events) == 2
+
+
+def test_resync_records_the_files_it_left_out_of_the_new_diff(tmp_path, monkeypatch):
+    fake = _seeded(monkeypatch, "__general__", "")
+    fake.items["s1"]["__meta__"]["body"]["omitted_files"] = ["gone.js"]
+    _resync(tmp_path, "diff --git a/big.js b/big.js\n+" + "x" * 3000 + "\n")
+    assert fake.items["s1"]["__meta__"]["body"]["omitted_files"] == ["big.js"]
+
+
+def test_two_hooks_at_once_resync_one_after_the_other(tmp_path, monkeypatch):
+    # `git commit --amend` fires post-commit and post-rewrite together, each in the background.
+    import threading
+    import time
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    running, most = [], []
+
+    def slow(sid, cwd):
+        running.append(sid)
+        most.append(len(running))
+        time.sleep(0.2)
+        running.pop()
+
+    with patch("skills.ask_diff.sync.subprocess.check_output", side_effect=lambda *a, **k: "/repo\n"), \
+         patch("skills.ask_diff.sync.find_matching_sessions", return_value=["s1"]), \
+         patch("skills.ask_diff.sync.resync", side_effect=slow):
+        ts = [threading.Thread(target=sync.main) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+    assert most == [1, 1]
