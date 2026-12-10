@@ -83,10 +83,9 @@ internal object GhPrDiffDriver {
                     return@launch
                 }
                 val idx = if (filePath != null) {
-                    val i = changes.indexOfFirst { c ->
-                        val p = c.filePathAfter?.path ?: c.filePathBefore?.path
-                        p != null && p.endsWith(filePath)
-                    }
+                    val i = PrDiffFile.indexOf(
+                        changes.map { PrDiffFile.Change(it.filePathBefore?.path, it.filePathAfter?.path) },
+                        project.basePath, filePath)
                     if (i < 0) {
                         // Silently showing the first change instead would look
                         // like the wrong file "for no reason" — say why and stop.
