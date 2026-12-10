@@ -25,10 +25,10 @@ public final class MarkdownLinkRenderer {
     private static final Pattern INLINE = Pattern.compile(
         "(?s)```(?:[A-Za-z][A-Za-z0-9_+\\-]*)?\\s*?\\r?\\n?(.*?)```" + // fenced block
         "|\\*\\*([^*]+)\\*\\*"                                          + // bold
-        "|\\[([^\\]]+)\\]\\(((?:[^()]|\\([^()]*\\))+)\\)"               + // link (target allows balanced parens)
+        "|\\[([^\\]]+)\\]\\(((?:[^()]++|\\([^()]*+\\))+)\\)"            + // link (target allows balanced parens)
         "|`([^`\\n]+)`"                                                   // inline code
     );
-    private static final Pattern PATH_LINE = Pattern.compile("^(.+?):(\\d+)$");
+    private static final Pattern PATH_LINE = Pattern.compile("^(.+?):(\\d{1,9})$");
 
     public record NavTarget(String path, int line) {}
 

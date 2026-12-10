@@ -57,6 +57,7 @@ public final class DiffWalk {
     public static boolean resumable(Stop previous, boolean dirty, long now) {
         return previous != null
             && previous.dirty() == dirty
+            && now >= previous.at() // the clock was set back: how long ago it was is not known
             && now - previous.at() <= RESUME_MILLIS;
     }
 

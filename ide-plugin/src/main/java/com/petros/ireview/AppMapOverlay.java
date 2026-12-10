@@ -136,7 +136,9 @@ public final class AppMapOverlay extends JComponent {
         host.repaint();
     }
 
+    /** Closing again does nothing: the project's end and the user's Escape may both ask for it. */
     public void close() {
+        if (closed) return;
         closed = true;
         host.removeComponentListener(resizer);
         host.remove(this);

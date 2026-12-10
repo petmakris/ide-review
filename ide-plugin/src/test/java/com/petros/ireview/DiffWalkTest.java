@@ -129,4 +129,10 @@ class DiffWalkTest {
             assertFalse(DiffHistory.describe(depth).isBlank(), "depth " + depth);
         }
     }
+
+    @Test
+    void aClockSetBackDoesNotKeepAWalkAlive() {
+        long at = 10_000_000L;
+        assertFalse(DiffWalk.resumable(new DiffWalk.Stop(3, false, at), false, at - 3_600_000L));
+    }
 }

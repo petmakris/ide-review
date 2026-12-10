@@ -181,7 +181,7 @@ public final class WalkthroughInlay {
         List<String> lines = List.of(editor.getDocument().getText().split("\n", -1));
         AnchorResolver.Resolution res = WalkthroughNavigator.resolveLine(lines, step);
         int line = res.kind() == AnchorResolver.Kind.STALE ? step.line() : res.line();
-        int lineIndex = Math.min(Math.max(0, line - 1), editor.getDocument().getLineCount() - 1);
+        int lineIndex = lineIndex(line, editor.getDocument().getLineCount());
         int offset = editor.getDocument().getLineEndOffset(lineIndex);
         String anchorLineText = lineIndex < lines.size() ? lines.get(lineIndex) : "";
 
@@ -237,6 +237,11 @@ public final class WalkthroughInlay {
         }, inlayForListener);
 
         hud.show(editor, step, c.index(), c.size());
+    }
+
+    /** The 0-based line the card sits under. An empty file has no lines at all, and -1 is no line. */
+    static int lineIndex(int line1Based, int lineCount) {
+        return Math.max(0, Math.min(line1Based - 1, lineCount - 1));
     }
 
     /** The step's text with its thread under it. The daemon's thread keeps only the

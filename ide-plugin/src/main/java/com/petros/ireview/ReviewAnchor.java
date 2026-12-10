@@ -35,6 +35,17 @@ public final class ReviewAnchor {
         }
     }
 
+    /**
+     * {@code {path, side, tail}}, or the anchor alone when it names no line. Read from the right:
+     * a file name may hold a colon, a side and a tail never do.
+     */
+    public static String[] split(String anchor) {
+        int tail = anchor.lastIndexOf(':');
+        int side = tail < 0 ? -1 : anchor.lastIndexOf(':', tail - 1);
+        if (side < 0) return new String[]{anchor};
+        return new String[]{anchor.substring(0, side), anchor.substring(side + 1, tail), anchor.substring(tail + 1)};
+    }
+
     /** True for the whole-PR anchor, which has no diff line to sit on. */
     public static boolean isGeneral(String anchor) {
         return GENERAL.equals(anchor);

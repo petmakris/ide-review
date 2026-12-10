@@ -65,4 +65,13 @@ class ServerDiscoveryTest {
 
         assertEquals("http://127.0.0.1:3080", ServerDiscovery.resolve(home));
     }
+
+    @Test void anIpv6BindIsBracketedSoTheAddressIsAUsableUrl(@TempDir Path home) throws Exception {
+        write(daemonConfigPath(home), "{\"port\": 3091, \"bind\": \"::1\"}");
+
+        String url = ServerDiscovery.resolve(home);
+
+        assertEquals("http://[::1]:3091", url);
+        java.net.http.HttpRequest.newBuilder(java.net.URI.create(url));
+    }
 }

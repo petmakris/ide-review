@@ -145,10 +145,11 @@ public final class AppMapActions {
         }
 
         Session s = new Session();
-        s.scope = Disposer.newDisposable("app map overlay");
-        Disposer.register(project, s.scope);
         s.gesture = new Gesture(shownAt, byKey);
         s.overlay = new AppMapOverlay(root.getLayeredPane(), input, () -> end(s));
+        // A project closed under the map closes the map: left as current, it would block every later one.
+        s.scope = s.overlay::close;
+        Disposer.register(project, s.scope);
         current = s;
         IdeEventQueue.getInstance().addDispatcher(ev -> dispatch(s, ev), s.scope);
         s.overlay.open();
@@ -167,6 +168,7 @@ public final class AppMapActions {
 
     private static boolean dispatch(Session s, AWTEvent ev) {
         if (!(ev instanceof KeyEvent ke)) return false;
+        if (!sameWindow(s.overlay, ke.getComponent())) return false;
         int id = ke.getID();
         if (id == KeyEvent.KEY_RELEASED) {
             int c = ke.getKeyCode();
@@ -187,6 +189,15 @@ public final class AppMapActions {
         }
         ke.consume();
         return true;
+    }
+
+    /**
+     * Whether a key belongs to the window the map covers. Another project's window, a dialog or a
+     * popup with its own window keeps its keys. A component in no window yet counts as ours.
+     */
+    static boolean sameWindow(Component overlay, Component source) {
+        JRootPane theirs = source == null ? null : SwingUtilities.getRootPane(source);
+        return theirs == null || theirs == SwingUtilities.getRootPane(overlay);
     }
 
     private static void close(Session s) {

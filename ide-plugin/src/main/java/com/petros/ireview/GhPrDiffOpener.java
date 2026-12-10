@@ -82,6 +82,7 @@ final class GhPrDiffOpener {
             NodeIdResult result = knownNodeId != null && !knownNodeId.isBlank()
                 ? NodeIdResult.ok(knownNodeId)
                 : resolveNodeId(repoRoot, prNumber);
+            if (project.isDisposed()) return; // closed while gh ran
             if (result.nodeId().isEmpty()) {
                 notifyWarn(project, "Couldn't resolve PR #" + prNumber, result.failure());
                 return;
@@ -94,7 +95,9 @@ final class GhPrDiffOpener {
             }
             GHPRIdentifier id = new GHPRIdentifier(nodeId, prNumber);
             // The Kotlin driver connects the project and drives the diff.
-            SwingUtilities.invokeLater(() -> GhPrDiffDriver.open(project, vm, id, filePath, side, line0));
+            SwingUtilities.invokeLater(() -> {
+                if (!project.isDisposed()) GhPrDiffDriver.open(project, vm, id, filePath, side, line0);
+            });
         });
     }
 

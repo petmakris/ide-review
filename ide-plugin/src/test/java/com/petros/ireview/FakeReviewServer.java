@@ -137,6 +137,9 @@ public final class FakeReviewServer implements AutoCloseable {
     public final java.util.concurrent.atomic.AtomicInteger streamCloses =
         new java.util.concurrent.atomic.AtomicInteger();
 
+    /** When true, every open /stream ends, as when the daemon restarts; new ones end at once too. */
+    public volatile boolean dropStreams = false;
+
     public FakeReviewServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         port = server.getAddress().getPort();
@@ -272,7 +275,7 @@ public final class FakeReviewServer implements AutoCloseable {
                     os.write(initialFrames().getBytes(StandardCharsets.UTF_8));
                     os.flush();
                 }
-                while (!Thread.currentThread().isInterrupted()) {
+                while (!dropStreams && !Thread.currentThread().isInterrupted()) {
                     String chunk;
                     while ((chunk = sseQueue.poll()) != null) {
                         os.write(chunk.getBytes(StandardCharsets.UTF_8));

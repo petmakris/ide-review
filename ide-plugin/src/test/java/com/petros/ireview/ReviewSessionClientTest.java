@@ -930,4 +930,74 @@ class ReviewSessionClientTest {
             }
         }
     }
+
+    @Test void anEndedOldSessionNeverFreezesTheOneThatReplacedIt() throws Exception {
+        try (FakeReviewServer srv = new FakeReviewServer()) {
+            String old = "261210-100000-old", fresh = "261210-110000-new";
+            srv.sessionsJson = sessionsRow(old);
+            ReviewSessionClient client = new ReviewSessionClient(
+                srv.baseUrl(), "/p", Duration.ofMillis(100));
+            CountDownLatch releaseOne = new CountDownLatch(1), releaseTwo = new CountDownLatch(1);
+            CountDownLatch blocked = new CountDownLatch(2);
+            // Both polling threads are kept busy, so the end reported by the old stream waits its turn
+            // behind the poll that attaches the new session.
+            client.addListener(new ReviewSessionClient.Listener() {
+                @Override public void onPendingChanged(String anchor, boolean pending) {
+                    if (pending) return;
+                    blocked.countDown();
+                    try { (anchor.equals("one") ? releaseOne : releaseTwo).await(10, TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+            });
+            client.start();
+            try {
+                await(() -> client.state() == ReviewSessionClient.State.ACTIVE);
+                client.pendingTimeout(Duration.ofMillis(200));
+                client.postComment("one", "q", "").join();
+                client.postComment("two", "q", "").join();
+                assertTrue(blocked.await(5, TimeUnit.SECONDS));
+                Thread.sleep(300);
+                srv.sessionsJson = sessionsRow(fresh);
+                srv.pushSseEvent("session-ended", "{}");
+                Thread.sleep(400);
+                releaseOne.countDown();
+                await(() -> client.currentSession().map(s -> s.sid().equals(fresh)).orElse(false));
+                Thread.sleep(600);
+                assertNotEquals(ReviewSessionClient.State.ENDED, client.state());
+            } finally {
+                releaseOne.countDown();
+                releaseTwo.countDown();
+                client.stop();
+            }
+        }
+    }
+
+    @Test void aThreadDeletedWhileTheStreamWasDownIsGoneAfterTheReconnect() throws Exception {
+        try (FakeReviewServer srv = new FakeReviewServer()) {
+            srv.sessionsJson = sessionsRow("261210-100000-a");
+            srv.bulkThreadsJson = "{\"A.java:R:1\":{\"anchor\":\"A.java:R:1\",\"version\":3,"
+                + "\"messages\":[{\"role\":\"agent\",\"text\":\"old\"}]}}";
+            ReviewSessionClient client = new ReviewSessionClient(
+                srv.baseUrl(), "/p", Duration.ofMillis(100));
+            client.start();
+            try {
+                await(() -> client.threadFor("A.java:R:1").isPresent());
+                srv.bulkThreadsJson = "{}";
+                int opens = srv.streamOpens.get();
+                srv.dropStreams = true;
+                await(() -> client.state() == ReviewSessionClient.State.DISCONNECTED);
+                srv.dropStreams = false;
+                await(() -> srv.streamOpens.get() > opens);
+                assertTrue(client.threadFor("A.java:R:1").isEmpty(), "the deleted thread is still shown");
+
+                // A new thread on the same anchor starts again at version 1.
+                srv.bulkThreadsJson = "{\"A.java:R:1\":{\"anchor\":\"A.java:R:1\",\"version\":1,"
+                    + "\"messages\":[{\"role\":\"agent\",\"text\":\"new\"}]}}";
+                srv.pushSseEvent("thread-changed", "{\"anchor\":\"A.java:R:1\",\"version\":1}");
+                await(() -> client.threadFor("A.java:R:1").map(t -> t.synthesis().equals("new")).orElse(false));
+            } finally {
+                client.stop();
+            }
+        }
+    }
 }

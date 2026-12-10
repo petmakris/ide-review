@@ -153,6 +153,8 @@ public final class WalkthroughPanel implements Disposable {
     /** A non-fatal client warning (e.g. the steps seed gave up) shown in the
      *  footer instead of the state line. Null when there is nothing to say. */
     private volatile String warning = null;
+    /** Why the last question was not sent; cleared by the next one. UI thread only. */
+    private String askFailure = null;
 
     public WalkthroughPanel(Project project) {
         this.project = project;
@@ -229,8 +231,14 @@ public final class WalkthroughPanel implements Disposable {
         String text = ask.getText().trim();
         if (text.isEmpty()) return;
         ask.setText("");
+        askFailure = null;
         service.askCurrentStep(text).exceptionally(err -> {
-            SwingUtilities.invokeLater(() -> status.setText(err.getMessage()));
+            Throwable cause = err.getCause() == null ? err : err.getCause();
+            SwingUtilities.invokeLater(() -> {
+                ask.setText(ThreadDrafts.afterFailure(ask.getText(), text));
+                askFailure = "Not sent: " + (cause.getMessage() == null ? cause.toString() : cause.getMessage());
+                showStatus(service.controller().doc().isEmpty());
+            });
             return null;
         });
     }
@@ -250,6 +258,7 @@ public final class WalkthroughPanel implements Disposable {
             header.setVisible(false);
             steps.add(new JBLabel("No walkthrough for this project. Run /walkthrough <question>."));
             steps.add(Box.createVerticalGlue());
+            showStatus(true);
             finish(false);
             return;
         }
@@ -277,12 +286,18 @@ public final class WalkthroughPanel implements Disposable {
         // preferred height, and this trailing glue absorbs the leftover space
         // instead of the rows themselves, so the list stays compact and top-anchored.
         steps.add(Box.createVerticalGlue());
-        status.setText(statusText());
-        status.setToolTipText(warning);
-        status.setForeground(warning != null
+        showStatus(false);
+        finish(true);
+    }
+
+    /** The footer. A failure is not left to the next rebuild, which comes with every client event. */
+    private void showStatus(boolean noTour) {
+        String problem = askFailure != null ? askFailure : warning;
+        status.setText(statusText(service.client().state(), problem, noTour));
+        status.setToolTipText(problem);
+        status.setForeground(problem != null
             ? new JBColor(new Color(0xc0, 0x32, 0x21), new Color(0xf8, 0x73, 0x71))
             : UIUtil.getLabelDisabledForeground());
-        finish(true);
     }
 
     /**
@@ -556,11 +571,11 @@ public final class WalkthroughPanel implements Disposable {
         return String.format("#%02x%02x%02x", c.getRed(), c.getGreen(), c.getBlue());
     }
 
-    private String statusText() {
+    static String statusText(WalkthroughSessionClient.State s, String problem, boolean noTour) {
         // A warning outranks the state line: "reconnecting…" next to an empty
         // tour still reads as "Claude produced no steps".
-        if (warning != null) return warning;
-        WalkthroughSessionClient.State s = service.client().state();
+        if (problem != null) return problem;
+        if (noTour) return ""; // nothing to say about a session whose tour is not here
         return switch (s) {
             case ENDED -> "session ended — read only";
             case PAUSED -> DaemonSessionClient.NOT_LISTENING;

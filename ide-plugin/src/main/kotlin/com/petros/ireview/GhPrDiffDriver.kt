@@ -7,6 +7,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -83,10 +84,9 @@ internal object GhPrDiffDriver {
                     return@launch
                 }
                 val idx = if (filePath != null) {
-                    val i = changes.indexOfFirst { c ->
-                        val p = c.filePathAfter?.path ?: c.filePathBefore?.path
-                        p != null && p.endsWith(filePath)
-                    }
+                    val i = PrDiffFile.indexOf(
+                        changes.map { PrDiffFile.Change(it.filePathBefore?.path, it.filePathAfter?.path) },
+                        project.basePath, filePath)
                     if (i < 0) {
                         // Silently showing the first change instead would look
                         // like the wrong file "for no reason" — say why and stop.
@@ -103,6 +103,8 @@ internal object GhPrDiffDriver {
                     connected.openPullRequestDiff(prId, true)
                     diffVm.showDiffFor(selection)
                 }
+            } catch (c: CancellationException) {
+                throw c // the project closed: nothing failed, and there is nobody to tell
             } catch (t: Throwable) {
                 LOG.warn("GhPrDiffDriver.show failed for PR ${prId.number}", t)
                 notifyWarn(project, "Couldn't open the PR diff",

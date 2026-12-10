@@ -94,13 +94,13 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
      *  result). The document scan is O(lines) per row; without this it reruns
      *  for every row on every rebuild. */
     private final Map<String, StaleMemo> staleCache = new HashMap<>();
-    /** One-shot Swing timers currently in flight (delete fallbacks, diff-ready
-     *  polls) so dispose() can stop them instead of leaving them firing into a
+    /** One-shot Swing timers currently in flight (delete fallbacks) so dispose() can stop them instead of leaving them firing into a
      *  dead panel. */
     private final Set<Timer> transientTimers = ConcurrentHashMap.newKeySet();
     /** A non-fatal client warning to show in the footer (e.g. seed failed),
      *  cleared on the next attach/detach. */
     private volatile String warning = null;
+    private DiffPoll diffPoll;
     private final JPanel root;
 
     private record StaleMemo(long docStamp, int version, boolean stale) {}
@@ -293,6 +293,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
             }
             @Override public void onDetached() {
                 SwingUtilities.invokeLater(() -> {
+                    stopDiffPoll();
                     deleting.clear();
                     seenVersions.clear();
                     staleCache.clear();
@@ -333,6 +334,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
     @Override
     public void dispose() {
         client.removeListener(listener);
+        stopDiffPoll();
         if (spinTimer != null) spinTimer.stop();
         for (Timer t : transientTimers) t.stop();
         transientTimers.clear();
@@ -682,11 +684,11 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
      *  Memoized by (document modification stamp, thread version) — the full
      *  document scan reruns only when either actually changed. */
     private boolean isStale(String anchor) {
-        String[] p = anchor.split(":", 3);
+        String[] p = ReviewAnchor.split(anchor);
         if (p.length < 3) return false;
         // The side's own document, not the editor's: unified renders both sides in
         // one merged document, where a side-relative line number means nothing.
-        var doc = ReviewDiffExtension.sideDocumentFor(p[0] + ":" + p[1]);
+        var doc = ReviewDiffExtension.sideDocumentFor(project, p[0] + ":" + p[1]);
         if (doc == null) return false;
         var ts = client.threadFor(anchor).orElse(null);
         if (ts == null) return false;
@@ -709,7 +711,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
     }
 
     private void onRowClicked(AnnotationEntry entry) {
-        String[] parts = entry.anchor().split(":", 3);
+        String[] parts = ReviewAnchor.split(entry.anchor());
         if (parts.length < 3) {
             // A whole-PR anchor (__general__) has no file:side:line to open, so
             // there is no diff editor to scroll to — just show its thread.
@@ -731,12 +733,12 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         // ReviewDiffExtension — scroll into it so the code stays visible next to
         // the thread's detail view.
         com.intellij.openapi.editor.ex.EditorEx diffEditor =
-            ReviewDiffExtension.editorFor(path + ":" + side);
+            ReviewDiffExtension.editorFor(project, path + ":" + side);
         if (diffEditor != null) {
             // The anchor's line is side-relative; the unified viewer shows both
             // sides in one document, so translate before scrolling.
             focusEditorAndShowDetail(diffEditor, entry.anchor(),
-                ReviewDiffExtension.displayLineFor(path + ":" + side, line0));
+                ReviewDiffExtension.displayLineFor(project, path + ":" + side, line0));
             return;
         }
 
@@ -766,32 +768,36 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         showDetail(anchor);
     }
 
-    /** Poll for the GH diff's viewer to register (it renders asynchronously) and,
-     *  once it's on screen, show the detail view. Gives up after ~5s. */
+    /** Wait for the GH diff's viewer to register (it renders asynchronously) and,
+     *  once it's on screen, show the detail view beside it. After ~5s without one
+     *  (the file is not in the PR diff, there is no PR) show the thread alone. */
     private void showDetailWhenDiffReady(String anchor, String path, String side, int line0) {
-        Timer poll = new Timer(300, null);
-        final int[] tries = {0};
-        poll.addActionListener(e -> {
-            tries[0]++;
-            var ed = ReviewDiffExtension.editorFor(path + ":" + side);
-            if (ed != null && ed.getComponent().isShowing()) {
-                poll.stop();
-                transientTimers.remove(poll);
+        stopDiffPoll();
+        String key = path + ":" + side;
+        diffPoll = new DiffPoll(300, 16,
+            () -> {
+                var ed = ReviewDiffExtension.editorFor(project, key);
+                return ed != null && ed.getComponent().isShowing();
+            },
+            () -> {
+                var ed = ReviewDiffExtension.editorFor(project, key);
+                if (ed == null) { showDetail(anchor); return; }
                 focusEditorAndShowDetail(ed, anchor,
-                    ReviewDiffExtension.displayLineFor(path + ":" + side, line0));
-            } else if (tries[0] >= 16) {
-                poll.stop();  // GH diff didn't register a viewer for this file — give up quietly
-                transientTimers.remove(poll);
-            }
-        });
-        poll.setRepeats(true);
-        transientTimers.add(poll);
-        poll.start();
+                    ReviewDiffExtension.displayLineFor(project, key, line0));
+            },
+            () -> showDetail(anchor));
+        diffPoll.start();
+    }
+
+    /** The wait for an earlier row's diff ends when the user goes anywhere else. */
+    private void stopDiffPoll() {
+        if (diffPoll != null) { diffPoll.stop(); diffPoll = null; }
     }
 
     /** Switch the panel from the list to {@code anchor}'s detail view,
      *  building a fresh {@link ThreadConversationView} for it. */
     private void showDetail(String anchor) {
+        stopDiffPoll();
         if (currentDetail != null) {
             Disposer.dispose(currentDetail);
             currentDetail = null;
@@ -802,10 +808,10 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
             .orElse(truncate(anchor, 64)));
         detailLocLbl.setText(locationLabelFor(anchor));
 
-        String[] parts = anchor.split(":", 3);
+        String[] parts = ReviewAnchor.split(anchor);
         java.util.function.Supplier<String> anchorTextSupplier = () -> {
             if (parts.length < 3) return "";
-            var doc = ReviewDiffExtension.sideDocumentFor(parts[0] + ":" + parts[1]);
+            var doc = ReviewDiffExtension.sideDocumentFor(project, parts[0] + ":" + parts[1]);
             if (doc == null) return "";
             int line0 = Math.max(0, ReviewAnchor.startLine(parts[2]) - 1);
             return SynthesisPopup.lineTextAt(doc, line0);
@@ -825,6 +831,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
 
     /** Back to the thread list, disposing whatever detail view was open. */
     private void showList() {
+        stopDiffPoll();
         cardLayout.show(cardsRoot, CARD_LIST);
         if (currentDetail != null) {
             Disposer.dispose(currentDetail);
@@ -836,7 +843,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
      *  format, just styled bigger there) — one place defining what a
      *  location string looks like for an anchor. */
     private static String locationLabelFor(String anchor) {
-        String[] parts = anchor.split(":", 3);
+        String[] parts = ReviewAnchor.split(anchor);
         return parts.length >= 3
             ? lastSegment(parts[0]) + ":" + parts[1] + ":" + parts[2]
             : (ReviewAnchor.isGeneral(anchor) ? "whole PR" : anchor);

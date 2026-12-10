@@ -128,7 +128,7 @@ public final class WalkthroughService implements Disposable {
             } else {
                 inline.detach();
             }
-        });
+        }, project.getDisposed());
     }
 
     @Override public void dispose() {

@@ -3,9 +3,12 @@ package com.petros.ireview;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
-import com.google.gson.JsonSyntaxException;
+import com.google.gson.JsonParseException;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +28,7 @@ public final class JsonStringPrettifier {
     private static final Gson GSON = new GsonBuilder()
         .setPrettyPrinting()
         .disableHtmlEscaping()
+        .serializeNulls()
         .create();
 
     private JsonStringPrettifier() {
@@ -36,11 +40,23 @@ public final class JsonStringPrettifier {
         Tokenized t = tokenize(content, nonce);
         JsonElement parsed;
         try {
-            parsed = JsonParser.parseString(t.text);
-        } catch (JsonSyntaxException e) {
+            parsed = parseStrictly(t.text);
+        } catch (IOException | JsonParseException | IllegalStateException e) {
             return Optional.empty();
         }
         return Optional.of(t.restore(GSON.toJson(parsed)));
+    }
+
+    /**
+     * Real JSON only. {@link com.google.gson.JsonParser} is lenient: it reads an empty text as
+     * {@code null}, any single word as a string, and drops comments, and the action would then
+     * write that over the user's text.
+     */
+    private static JsonElement parseStrictly(String text) throws IOException {
+        JsonReader reader = new JsonReader(new StringReader(text));
+        JsonElement parsed = GSON.getAdapter(JsonElement.class).read(reader);
+        if (reader.peek() != JsonToken.END_DOCUMENT) throw new JsonParseException("text after the value");
+        return parsed;
     }
 
     /**
