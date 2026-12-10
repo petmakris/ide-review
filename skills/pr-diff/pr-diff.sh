@@ -24,6 +24,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -z "$ref" ]; then
+  [ -z "$repo" ] || { echo "pr-diff: --repo needs a PR number" >&2; exit 2; }
+  ref=$(gh pr view --json url --jq .url)  # no --repo: gh refuses it without a PR
+fi
 if [[ "$ref" =~ github\.com/([^/]+/[^/]+)/pull/([0-9]+) ]]; then
   repo="${BASH_REMATCH[1]}"; ref="${BASH_REMATCH[2]}"
 elif [[ "$ref" =~ ^([^/#[:space:]]+/[^/#[:space:]]+)#([0-9]+)$ ]]; then
@@ -39,7 +43,7 @@ if [[ "$ref" =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+$ ]]; then
   [ -n "$ref" ] || { echo "pr-diff: no PR in $repo has $key in its title" >&2; exit 1; }
 fi
 
-pr=$(gh pr view ${ref:+"$ref"} --repo "$repo" --json number,id,headRefName,title)
+pr=$(gh pr view "$ref" --repo "$repo" --json number,id,headRefName,title)
 number=$(jq -r .number <<<"$pr")
 branch=$(jq -r .headRefName <<<"$pr")
 
@@ -55,10 +59,11 @@ for r in ${roots[@]+"${roots[@]}"}; do
   for d in "$r"/*/"$name"; do candidates+=("$d"); done
 done
 for d in ${candidates[@]+"${candidates[@]}"}; do
-  [ -d "$d/.git" ] || continue
+  [ -e "$d/.git" ] || continue  # a file in a linked worktree
   git -C "$d" remote -v | grep -qiE "[/:]$repo(\.git)?[[:space:]]" || continue
   path=$(git -C "$d" worktree list --porcelain | awk -v b="refs/heads/$branch" '
     /^worktree /{wt=substr($0, 10)} $0 == "branch " b {print wt; exit}')
+  [ -d "$path" ] || path=""  # git still lists a worktree whose folder was deleted
   [ -n "$path" ] && break
 done
 
