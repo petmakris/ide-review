@@ -94,13 +94,13 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
      *  result). The document scan is O(lines) per row; without this it reruns
      *  for every row on every rebuild. */
     private final Map<String, StaleMemo> staleCache = new HashMap<>();
-    /** One-shot Swing timers currently in flight (delete fallbacks, diff-ready
-     *  polls) so dispose() can stop them instead of leaving them firing into a
+    /** One-shot Swing timers currently in flight (delete fallbacks) so dispose() can stop them instead of leaving them firing into a
      *  dead panel. */
     private final Set<Timer> transientTimers = ConcurrentHashMap.newKeySet();
     /** A non-fatal client warning to show in the footer (e.g. seed failed),
      *  cleared on the next attach/detach. */
     private volatile String warning = null;
+    private DiffPoll diffPoll;
     private final JPanel root;
 
     private record StaleMemo(long docStamp, int version, boolean stale) {}
@@ -293,6 +293,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
             }
             @Override public void onDetached() {
                 SwingUtilities.invokeLater(() -> {
+                    stopDiffPoll();
                     deleting.clear();
                     seenVersions.clear();
                     staleCache.clear();
@@ -333,6 +334,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
     @Override
     public void dispose() {
         client.removeListener(listener);
+        stopDiffPoll();
         if (spinTimer != null) spinTimer.stop();
         for (Timer t : transientTimers) t.stop();
         transientTimers.clear();
@@ -766,32 +768,36 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
         showDetail(anchor);
     }
 
-    /** Poll for the GH diff's viewer to register (it renders asynchronously) and,
-     *  once it's on screen, show the detail view. Gives up after ~5s. */
+    /** Wait for the GH diff's viewer to register (it renders asynchronously) and,
+     *  once it's on screen, show the detail view beside it. After ~5s without one
+     *  (the file is not in the PR diff, there is no PR) show the thread alone. */
     private void showDetailWhenDiffReady(String anchor, String path, String side, int line0) {
-        Timer poll = new Timer(300, null);
-        final int[] tries = {0};
-        poll.addActionListener(e -> {
-            tries[0]++;
-            var ed = ReviewDiffExtension.editorFor(project, path + ":" + side);
-            if (ed != null && ed.getComponent().isShowing()) {
-                poll.stop();
-                transientTimers.remove(poll);
+        stopDiffPoll();
+        String key = path + ":" + side;
+        diffPoll = new DiffPoll(300, 16,
+            () -> {
+                var ed = ReviewDiffExtension.editorFor(project, key);
+                return ed != null && ed.getComponent().isShowing();
+            },
+            () -> {
+                var ed = ReviewDiffExtension.editorFor(project, key);
+                if (ed == null) { showDetail(anchor); return; }
                 focusEditorAndShowDetail(ed, anchor,
-                    ReviewDiffExtension.displayLineFor(project, path + ":" + side, line0));
-            } else if (tries[0] >= 16) {
-                poll.stop();  // GH diff didn't register a viewer for this file — give up quietly
-                transientTimers.remove(poll);
-            }
-        });
-        poll.setRepeats(true);
-        transientTimers.add(poll);
-        poll.start();
+                    ReviewDiffExtension.displayLineFor(project, key, line0));
+            },
+            () -> showDetail(anchor));
+        diffPoll.start();
+    }
+
+    /** The wait for an earlier row's diff ends when the user goes anywhere else. */
+    private void stopDiffPoll() {
+        if (diffPoll != null) { diffPoll.stop(); diffPoll = null; }
     }
 
     /** Switch the panel from the list to {@code anchor}'s detail view,
      *  building a fresh {@link ThreadConversationView} for it. */
     private void showDetail(String anchor) {
+        stopDiffPoll();
         if (currentDetail != null) {
             Disposer.dispose(currentDetail);
             currentDetail = null;
@@ -825,6 +831,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
 
     /** Back to the thread list, disposing whatever detail view was open. */
     private void showList() {
+        stopDiffPoll();
         cardLayout.show(cardsRoot, CARD_LIST);
         if (currentDetail != null) {
             Disposer.dispose(currentDetail);
