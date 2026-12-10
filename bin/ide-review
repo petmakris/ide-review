@@ -45,13 +45,13 @@ install_vscode() {
 }
 
 install_intellij() {
-  if ! command -v java >/dev/null 2>&1 && [ -z "${JAVA_HOME:-}" ]; then
-    say "intellij: a JDK 25 is needed to build the plugin" >&2
-    return 1
-  fi
   if ! "$root/ide-plugin/reload" --where >/dev/null 2>&1; then
     say "intellij: skipped, no IntelliJ IDEA found (set IREVIEW_LOCAL_IDE_PATH to its Contents folder)"
     return 0
+  fi
+  if ! command -v java >/dev/null 2>&1 && [ -z "${JAVA_HOME:-}" ]; then
+    say "intellij: a JDK 25 is needed to build the plugin" >&2
+    return 1
   fi
   "$root/ide-plugin/reload" --copy
 }
@@ -81,7 +81,11 @@ check_intellij() {
 install_cli() {
   dest=${HOME}/.local/bin
   mkdir -p "$dest" || exit 1
-  ln -sfn "$root/bin/ide-review" "$dest/ide-review"
+  if [ -e "$dest/ide-review" ] && [ ! -L "$dest/ide-review" ]; then
+    say "$dest/ide-review is already there and is not a link: move it aside first" >&2
+    exit 1
+  fi
+  ln -sfn "$root/bin/ide-review" "$dest/ide-review" || exit 1
   say "linked $dest/ide-review"
   case ":$PATH:" in *":$dest:"*) ;; *) say "add $dest to PATH to call it by name" ;; esac
 }

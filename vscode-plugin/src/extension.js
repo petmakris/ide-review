@@ -86,10 +86,14 @@ async function pickTheme(context) {
   vscode.window.showInformationMessage(`Markdown theme set to ${picked.label}.`);
 }
 
+// The theme picked, or the default one until somebody picks.
+function currentSlug(context) {
+  const slug = context.globalState.get(STATE_KEY);
+  return THEMES.some(t => t.slug === slug) ? slug : DEFAULT_SLUG;
+}
+
 async function refreshOnActivation(context) {
-  let slug = context.globalState.get(STATE_KEY);
-  if (!slug || !THEMES.some(t => t.slug === slug)) slug = DEFAULT_SLUG;
-  await writeActiveCss(context, slug);
+  await writeActiveCss(context, currentSlug(context));
 }
 
 // One-shot migration: older versions wrote absolute paths into the
@@ -115,10 +119,8 @@ function activate(context) {
     // value baked into the :root prelude.
     vscode.workspace.onDidChangeConfiguration(async e => {
       if (!e.affectsConfiguration('petrosMakris.markdownPreviewMaxWidth')) return;
-      const slug = context.globalState.get(STATE_KEY);
-      if (!slug || !THEMES.some(t => t.slug === slug)) return;
       try {
-        await writeActiveCss(context, slug);
+        await writeActiveCss(context, currentSlug(context));
         await reopenMarkdownPreviews();
       } catch (err) { console.error(err); }
     }),

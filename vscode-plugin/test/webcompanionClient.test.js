@@ -95,4 +95,26 @@ describe('WebCompanionClient session routes and timeout', () => {
     const client = new WebCompanionClient(`http://127.0.0.1:${server.address().port}`, { timeoutMs: 100 });
     await assert.rejects(client.getPoll('sid1'), /timed out after 100 ms/);
   });
+
+  it('a daemon that dies in the middle of an answer rejects, never hangs', async () => {
+    server = await fakeDaemon((req, res) => {
+      res.writeHead(200, { 'Content-Length': 100 });
+      res.write('{"threads"', () => res.socket.destroy());
+    });
+    const client = new WebCompanionClient(`http://127.0.0.1:${server.address().port}`, { timeoutMs: 500 });
+    const late = new Promise((resolve) => setTimeout(resolve, 1000, 'still waiting'));
+    assert.notStrictEqual(await Promise.race([client.getPoll('sid1').catch(() => 'rejected'), late]), 'still waiting');
+  });
+
+  it('a letter cut by the edge of a chunk arrives whole', async () => {
+    const body = Buffer.from(JSON.stringify({ text: 'Καλημέρα' }));
+    const cut = body.indexOf(Buffer.from('μ')) + 1;
+    server = await fakeDaemon((req, res) => {
+      res.writeHead(200, { 'Content-Length': body.length });
+      res.write(body.subarray(0, cut));
+      setTimeout(() => res.end(body.subarray(cut)), 50);
+    });
+    const client = new WebCompanionClient(`http://127.0.0.1:${server.address().port}`);
+    assert.strictEqual((await client.getPoll('sid1')).text, 'Καλημέρα');
+  });
 });

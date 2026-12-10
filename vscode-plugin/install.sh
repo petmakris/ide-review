@@ -42,8 +42,10 @@ if [[ ! -f "$VSIX" ]]; then
 fi
 
 # Uninstall the legacy single-purpose extension if it's installed.
-# `code --list-extensions` is silent if missing, so check explicitly.
-if code --list-extensions 2>/dev/null | grep -q '^petros-makris.petros-makris-theme$'; then
+# `code --list-extensions` is silent if missing, so check explicitly. Read whole first: a
+# reader that stops at its match kills `code` on its next line, and pipefail calls that a failure.
+EXTENSIONS=$(code --list-extensions --show-versions 2>/dev/null || true)
+if grep -q '^petros-makris\.petros-makris-theme@' <<<"$EXTENSIONS"; then
   code --uninstall-extension petros-makris.petros-makris-theme >/dev/null
   echo "  removed legacy petros-makris.petros-makris-theme"
 fi
@@ -51,8 +53,7 @@ fi
 # Skip install when the same version is already loaded — VS Code refuses to
 # reinstall while running, and there's nothing to do anyway.
 PKG_VERSION=$(awk -F'"' '/"version":/ {print $4; exit}' "$EXT_DIR/package.json" 2>/dev/null || true)
-INSTALLED_VERSION=$(code --list-extensions --show-versions 2>/dev/null \
-  | awk -F'@' '/^petros-makris\.petros-makris-vscode@/ {print $2; exit}')
+INSTALLED_VERSION=$(awk -F'@' '/^petros-makris\.petros-makris-vscode@/ {print $2; exit}' <<<"$EXTENSIONS")
 if [[ -n "$PKG_VERSION" && "$PKG_VERSION" == "$INSTALLED_VERSION" ]]; then
   echo "  already installed: petros-makris-vscode@$INSTALLED_VERSION (no-op)"
   echo "  bump version in package.json and rebuild if you've changed the extension."

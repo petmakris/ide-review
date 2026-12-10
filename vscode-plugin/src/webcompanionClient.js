@@ -38,12 +38,18 @@ class WebCompanionClient {
       }
       const req = mod.request(url, { method, headers }, (res) => {
         let raw = '';
+        // Decoded as a stream, or a letter cut by a chunk's edge is two broken ones.
+        res.setEncoding('utf8');
+        // A daemon that dies mid-answer ends here, with no 'end' ever coming.
+        res.on('error', reject);
         res.on('data', (c) => (raw += c));
         res.on('end', () => {
           let parsed = raw;
           try { parsed = JSON.parse(raw); } catch { /* plain text error body */ }
           if (res.statusCode === 426) {
-            reject(new Error(`webcompanion contract mismatch: ${raw}`));
+            const err = new Error(`webcompanion contract mismatch: ${raw}`);
+            err.contractMismatch = true;
+            reject(err);
             return;
           }
           if (res.statusCode >= 400) {

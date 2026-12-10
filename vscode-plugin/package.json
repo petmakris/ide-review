@@ -2,7 +2,7 @@
   "name": "petros-makris-vscode",
   "displayName": "Petros Makris",
   "description": "Personal VS Code customizations: dark color theme, markdown preview theme switcher, and branch-diff URI handler.",
-  "version": "1.8.3",
+  "version": "1.8.4",
   "publisher": "petros-makris",
   "engines": {
     "vscode": "^1.74.0"
@@ -14,6 +14,7 @@
   "main": "./src/extension.js",
   "activationEvents": [
     "onStartupFinished",
+    "onFileSystem:pmdiff",
     "onUri"
   ],
   "contributes": {
