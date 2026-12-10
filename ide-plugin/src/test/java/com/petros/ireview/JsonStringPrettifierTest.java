@@ -115,4 +115,22 @@ class JsonStringPrettifierTest {
             "  \"msg\": \"say \\\"hi\\\" now\"",
             "}"), out.orElseThrow());
     }
+
+    @Test
+    void aMemberThatIsNullIsKept() {
+        assertEquals(String.join("\n",
+            "{",
+            "  \"a\": null,",
+            "  \"b\": [",
+            "    null",
+            "  ]",
+            "}"), JsonStringPrettifier.prettify("{\"a\": null, \"b\": [null]}").orElseThrow());
+    }
+
+    @Test
+    void textThatIsNotJsonIsLeftAlone() {
+        for (String text : new String[]{"", "  \n", "hello", "{\"a\": 1} // why\n", "# why\n{\"a\": 1}", "{\"a\": 1} {\"b\": 2}"}) {
+            assertTrue(JsonStringPrettifier.prettify(text).isEmpty(), "rewrote '" + text + "'");
+        }
+    }
 }
