@@ -121,7 +121,8 @@ writes the files. Files are counted from `git ls-files`, so untracked and ignore
    `boxes_without_part`, `duplicate_part_ids`, `map_errors`.
 5. Run `build <name>`, then check each drawing until it reports 0 faults:
 
-       uv run "$(ide-review-run root)/tools/vz_check.py" check "${APP_MAP_HOME:-$HOME/.config/claude-annotate/app-map}/<name>/top.svg"
+       maps="${APP_MAP_HOME:-$HOME/.config/claude-annotate/app-map}"
+       uv run "$(ide-review-run root)/tools/vz_check.py" check "${maps/#\~/$HOME}/<name>/top.svg"
 
    and the same for each `<part>.svg`.
 6. Show the user `top.svg` and adjust it with them. A change goes into `source.json`, then `check`, `build`.
