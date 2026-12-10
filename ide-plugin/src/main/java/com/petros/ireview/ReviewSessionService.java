@@ -96,7 +96,7 @@ public final class ReviewSessionService implements Disposable {
      * diff there).
      */
     private static void notifyAnswered(Project project, ReviewSessionClient client, String anchor) {
-        String[] parts = anchor.split(":", 3);
+        String[] parts = ReviewAnchor.split(anchor);
         String where = parts.length >= 3
             ? lastSegment(parts[0]) + ":" + parts[2]
             : (ReviewAnchor.isGeneral(anchor) ? "whole PR" : anchor);
@@ -116,7 +116,7 @@ public final class ReviewSessionService implements Disposable {
     /** Focus the thread's line: reuse the registered diff viewer when there is
      *  one, else drive the GitHub PR diff to the file + line. */
     private static void openThread(Project project, ReviewSessionClient client, String anchor) {
-        String[] parts = anchor.split(":", 3);
+        String[] parts = ReviewAnchor.split(anchor);
         if (parts.length < 3) {
             // Whole-PR thread: no file to open. The action used to do nothing
             // at all — show the thread over the IDE frame, as the panel does.

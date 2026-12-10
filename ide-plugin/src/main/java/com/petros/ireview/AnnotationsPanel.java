@@ -682,7 +682,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
      *  Memoized by (document modification stamp, thread version) — the full
      *  document scan reruns only when either actually changed. */
     private boolean isStale(String anchor) {
-        String[] p = anchor.split(":", 3);
+        String[] p = ReviewAnchor.split(anchor);
         if (p.length < 3) return false;
         // The side's own document, not the editor's: unified renders both sides in
         // one merged document, where a side-relative line number means nothing.
@@ -709,7 +709,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
     }
 
     private void onRowClicked(AnnotationEntry entry) {
-        String[] parts = entry.anchor().split(":", 3);
+        String[] parts = ReviewAnchor.split(entry.anchor());
         if (parts.length < 3) {
             // A whole-PR anchor (__general__) has no file:side:line to open, so
             // there is no diff editor to scroll to — just show its thread.
@@ -802,7 +802,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
             .orElse(truncate(anchor, 64)));
         detailLocLbl.setText(locationLabelFor(anchor));
 
-        String[] parts = anchor.split(":", 3);
+        String[] parts = ReviewAnchor.split(anchor);
         java.util.function.Supplier<String> anchorTextSupplier = () -> {
             if (parts.length < 3) return "";
             var doc = ReviewDiffExtension.sideDocumentFor(parts[0] + ":" + parts[1]);
@@ -836,7 +836,7 @@ public final class AnnotationsPanel implements com.intellij.openapi.Disposable {
      *  format, just styled bigger there) — one place defining what a
      *  location string looks like for an anchor. */
     private static String locationLabelFor(String anchor) {
-        String[] parts = anchor.split(":", 3);
+        String[] parts = ReviewAnchor.split(anchor);
         return parts.length >= 3
             ? lastSegment(parts[0]) + ":" + parts[1] + ":" + parts[2]
             : (ReviewAnchor.isGeneral(anchor) ? "whole PR" : anchor);
