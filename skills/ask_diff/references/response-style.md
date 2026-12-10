@@ -25,7 +25,7 @@ specially.
   need ("I'd need to see `<file>:<function>` to know"). Don't hedge.
 - **No general reviews per event.** Each wake-up is one question on one
   anchor. Answer that; let the user iterate.
-- **Headline title.** Pass a `title` to `append_thread`: plain text (no
+- **Headline title.** Pass a `--title` to `ask_diff.reply`: plain text (no
   markdown), ≤ ~6 words / 60 chars, a noun phrase naming the thread's topic
   (e.g. "Null check on portfolio lookup", "Why the fee branch is skipped").
   Refresh it each answer so it stays accurate as the synthesis absorbs new

@@ -62,9 +62,7 @@ banners.
    every anchor's thread. Skim them. A question the user asked on
    `Foo.java:42` may sharpen what you say about `Bar.java:113`, and vice
    versa. These threads are READ-ONLY input — they inform your synthesis on
-   the active anchor; never write into another anchor's thread. The same
-   call tells you whether the active anchor's thread already has a non-empty
-   `anchor_text` (needed for the append step below).
+   the active anchor; never write into another anchor's thread.
 3. Use `Read`, `Grep`, `Glob` to pull in surrounding source context if the
    diff alone isn't enough.
 4. Write a short, code-aware answer in markdown: 2–4 sentences typically.
@@ -78,36 +76,29 @@ banners.
 
 ## Appending the reply and acknowledging
 
-Write ONLY to the active anchor's thread (the one in the event payload).
-Thread isolation is load-bearing: never mutate any other anchor's thread in
-response to this event.
+Write the answer to a scratch file with `Write`, then let the skill's own command put it in the thread. It reads the
+event itself, so the anchor is never typed into a shell command:
 
 ```bash
-ide-review-run python -c "
-from webcompanion import api as wc
-wc.append_thread(
-    '<sid>', '<anchor>', '''<your markdown answer>''',
-    kind='interactive-review', role='agent',
-    source_event_id='<event_id>', title='<short headline>',
-    anchor_text=<'<envelope anchor_text>' if this is the thread's first reply else None>,
-)
-"
+ide-review-run ask_diff.reply --sid "<sid>" --event-id "<event_id>" --title "<short headline>" --file <answer.md>
+```
+
+A commit may have moved the line since the question was asked. The command finds the line again by its text and puts
+the answer there, and it never writes into another conversation. Do not append with `append_thread` yourself. By how
+it ends:
+
+- **Exit 0:** the answer is in the thread. Acknowledge the event.
+- **Exit 3:** another conversation sits on that line now (`anchor`, `occupied_by` in the JSON), so nothing was
+  written. Tell the user in terminal: **"Your question on `<old anchor>` could not be answered on its line, because
+  `<occupied_by>` sits there now. The answer:"**, followed by the whole answer. Then acknowledge the event.
+- **Anything else:** nothing was written. Do not acknowledge: the event is sent again, and acking would lose the
+  question.
+
+```bash
 webcompanion ack --sid "<sid>" --event-id "<event_id>"
 ```
 
-Only pass `anchor_text` when this is the thread's *first* Claude reply (the
-`get_threads` read above came back with no `anchor_text` yet for this
-anchor) — `set_anchor_text_if_absent` on the daemon's side is first-write-wins,
-so sending it again on a follow-up is harmless but redundant; omit it there.
-Never interpolate the answer or the anchor into a shell string — route
-free-form content through Python's own triple-quoted literal (or, if it
-contains `'''`, write it to a scratch file with `Write` and read it back in
-the same `ide-review-run python -c`) rather than composing a shell command from it. Ack
-only after the append succeeds — a crashed append means the event is
-re-emitted and retried safely (see "Re-apply safety" below); acking first
-would lose the question.
-
-There is nothing else to ack. **End your turn. No terminal output.**
+There is nothing else to ack. **End your turn. No terminal output**, except after exit 3.
 
 ## `WEBCOMPANION_FINISHED`
 
@@ -127,7 +118,6 @@ went unanswered and was dropped — please re-ask it on the line."*
 
 ## Re-apply safety
 
-`append_thread`'s daemon-side handler dedups by `source_event_id`. If a
-message is sent again (after a resume) for an event you've already handled, the second
-call is a no-op. Process the event normally each time — storage handles
-dedup.
+If a message is sent again (after a resume) for an event you've already
+handled, `ask_diff.reply` finds the answer in its thread and writes nothing.
+Process the event normally each time.

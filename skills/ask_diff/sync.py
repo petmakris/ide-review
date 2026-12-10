@@ -152,6 +152,7 @@ the working tree does not hold it, so it is left where it is.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -330,6 +331,17 @@ def _file_reader(cwd: str):
     return lines_for
 
 
+def moved_anchor(lines: list[str] | None, path: str, side: str, start: int, end: int,
+                 anchor_text: str) -> str:
+    """The anchor `anchor_text` sits at now. The anchor it was at, when it cannot be found."""
+    line = start
+    if lines is not None:
+        res = anchor_migrate.locate(lines, start, anchor_text, k=_SEARCH_WINDOW)
+        if res.kind is anchor_migrate.Kind.MOVED:
+            line = res.line
+    return f"{path}:{side}:{line}" if end == start else f"{path}:{side}:{line}-{end + line - start}"
+
+
 def _naive_targets(threads: dict, lines_for, out: _Outcome
                    ) -> tuple[dict[str, str], set[str]]:
     """Phase 1: every thread's NAIVE target -- what `locate()` alone says,
@@ -376,9 +388,7 @@ def _naive_targets(threads: dict, lines_for, out: _Outcome
                 raw_target[anchor] = anchor  # EXACT -- nothing to migrate
                 continue
 
-            new_end = end + (res.line - start)
-            raw_target[anchor] = (f"{path}:{side}:{res.line}" if end == start
-                                 else f"{path}:{side}:{res.line}-{new_end}")
+            raw_target[anchor] = moved_anchor(lines, path, side, start, end, anchor_text)
         except Exception:
             # Resolving this thread's fate blew up (locate()/lines_for() are
             # pure/self-guarded, so this is an unexpected bug, not a daemon
@@ -766,6 +776,17 @@ def resync(sid: str, cwd: str) -> dict:
     return summary
 
 
+@contextlib.contextmanager
+def resync_lock(cwd: str):
+    """One at a time: `git commit --amend` fires post-commit and post-rewrite together, and two resyncs working from
+    the same snapshot undo each other's moves and send every notice twice. `reply.py` takes it too."""
+    lock = Path(tempfile.gettempdir()) / ("ide-review-sync-%d-%s.lock" % (
+        os.getuid(), hashlib.sha1(cwd.encode("utf-8", "replace")).hexdigest()[:16]))
+    with open(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def main(argv=None) -> int:
     """Git-hook entry point: `ide-review-run ask_diff.sync`, no arguments.
 
@@ -803,12 +824,7 @@ def main(argv=None) -> int:
         ).strip()
         if not branch:
             return 0
-        # One at a time: `git commit --amend` fires post-commit and post-rewrite together, and two resyncs working
-        # from the same snapshot undo each other's moves and send every notice twice.
-        lock = Path(tempfile.gettempdir()) / ("ide-review-sync-%d-%s.lock" % (
-            os.getuid(), hashlib.sha1(cwd.encode("utf-8", "replace")).hexdigest()[:16]))
-        with open(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
+        with resync_lock(cwd):
             for sid in find_matching_sessions(cwd, branch):
                 try:
                     resync(sid, cwd)

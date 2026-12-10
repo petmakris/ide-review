@@ -46,6 +46,7 @@ Each question is one wake-up; Claude answers that question and goes back to slee
 - `references/` — Loaded on demand: `handling-events.md` (every watcher wake-up), `orphaned-anchors.md` (threads `sync.py` could not keep live), `response-style.md` (how a reply is written).
 - `push.py` — Fetches the PR diff/metadata and pushes it to the daemon as a new or attached session.
 - `sync.py` — Live-sync engine invoked by the installed git hooks; also usable as `ide-review-run ask_diff.sync` directly.
+- `reply.py` — Puts Claude's answer on its question's line, also when a commit moved the line first.
 - `install_hooks.sh` — Idempotent git-hook installer for the live-sync mechanism.
 - `diff.py` — Diff parsing, hunk extraction, and PR-ref validation.
 - `tests/` — Unit tests.
