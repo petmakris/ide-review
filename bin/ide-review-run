@@ -62,6 +62,11 @@ fi
 
 WEBCOMPANION='webcompanion>=1.2'
 
+# The caller's directory is somebody's repository, and it must not choose what runs here: a
+# .python-version there may pin a Python too old for the package, and Python would import a skills/
+# folder or a token.py of that repository before the plugin's own (PYTHONSAFEPATH, Python 3.11+).
+export UV_PYTHON="${UV_PYTHON:->=3.9}" PYTHONSAFEPATH=1
+
 # Parameter expansion, not dirname: this has to work before PATH is trusted.
 here=${0%/*}
 [ "$here" = "$0" ] && here=.
@@ -95,4 +100,10 @@ else
   exit 2
 fi
 
-PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec uv run -q --no-project --with "$WEBCOMPANION" python -m "$module" "$@"
+# `python -m`, with the caller's directory taken off the import path on a Python before 3.11 too.
+RUN='import sys
+sys.path[:] = [p for p in sys.path if p]
+del sys.argv[0]
+import runpy
+runpy.run_module(sys.argv[0], run_name="__main__", alter_sys=True)'
+PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec uv run -q --no-project --with "$WEBCOMPANION" python -c "$RUN" "$module" "$@"

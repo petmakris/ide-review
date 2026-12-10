@@ -12,7 +12,10 @@ if ! command -v code >/dev/null 2>&1; then
   exit 1
 fi
 
-if code --list-extensions 2>/dev/null | grep -q '^petros-makris.petros-makris-vscode$'; then
+# Read whole first: a grep that stops at its match kills `code` on its next line, and pipefail
+# would read that as "not installed".
+EXTENSIONS=$(code --list-extensions 2>/dev/null || true)
+if grep -q '^petros-makris\.petros-makris-vscode$' <<<"$EXTENSIONS"; then
   code --uninstall-extension petros-makris.petros-makris-vscode >/dev/null
   echo "  removed petros-makris.petros-makris-vscode"
 else
