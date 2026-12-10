@@ -141,7 +141,8 @@ def _pr_meta(pr_ref: str, cwd: str | None = None) -> dict:
 
 def _rev_exists(ref: str, cwd: str | None = None) -> bool:
     try:
-        subprocess.check_output(["git", "rev-parse", "--verify", ref],
+        # `^{commit}`: without it any 40 hex digits verify, whether or not this clone has the object.
+        subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"],
                                 text=True, stderr=subprocess.DEVNULL, cwd=cwd,
                                 timeout=_GIT_TIMEOUT)
         return True
@@ -158,26 +159,39 @@ def _local_git_diff(meta: dict, cwd: str | None = None) -> str:
     """
     base = meta.get("baseRefName") or "master"
     base_ref = f"origin/{base}" if _rev_exists(f"origin/{base}", cwd) else base
-    head = next((h for h in (meta.get("headRefName"), meta.get("headRefOid"), "HEAD")
-                 if h and _rev_exists(h, cwd)), "HEAD")
+    name = meta.get("headRefName") or ""
+    # A fork's PR can come from a branch named like the base: the local branch of that name is the base, not the PR.
+    named = name if name != base else ""
+    head = next((h for h in (named, meta.get("headRefOid"), named and f"origin/{named}")
+                 if h and _rev_exists(h, cwd)), None)
+    if head is None:
+        # Never HEAD: whatever is checked out is not the PR, and its diff would look like one.
+        number = str(meta.get("url") or "").rsplit("/", 1)[-1]
+        raise ValueError(f"GitHub would not serve the diff and this clone does not have the PR's branch {name!r}: "
+                         f"run `git fetch origin pull/{number}/head` and try again")
     exclude_env = os.environ.get("INTERACTIVE_REVIEW_LOCAL_EXCLUDE", "*.json")
     excludes = [g.strip() for g in exclude_env.split(",") if g.strip()]
-    args = ["git", "-c", "color.ui=false", "diff", "--no-color",
-            f"{base_ref}...{head}", "--", "."]
+    # The user's own diff settings (diff.external, diff.noprefix) would change the format.
+    args = ["git", "-c", "color.ui=false", "diff", "--no-color", "--no-ext-diff",
+            "--src-prefix=a/", "--dst-prefix=b/", f"{base_ref}...{head}", "--", "."]
     args += [f":(exclude){g}" for g in excludes]
-    # errors="replace": diffs may contain non-UTF-8 bytes (e.g. latin-1 .properties files)
-    return subprocess.check_output(args, text=True, errors="replace", cwd=cwd,
-                                   timeout=_GIT_TIMEOUT)
+    return _diff_text(args, cwd=cwd, timeout=_GIT_TIMEOUT)
+
+
+def _diff_text(args: list[str], **kw) -> str:
+    """A command's output as text, carriage returns kept (`text=True` would drop them, so a PR that only changes line
+    endings would read as no change, and a lone one would break a patch line in two). errors="replace": diffs may
+    contain non-UTF-8 bytes (e.g. latin-1 .properties files)."""
+    return subprocess.check_output(args, **kw).decode("utf-8", "replace")
 
 
 def fetch_pr_diff(pr_ref: str, cwd: str | None = None) -> tuple[str, dict]:
     validate_pr_ref(pr_ref)
     meta = _pr_meta(pr_ref, cwd)
     try:
-        diff = subprocess.check_output(
-            ["gh", "pr", "diff", pr_ref, "--patch"], text=True, errors="replace",
-            stderr=subprocess.DEVNULL, cwd=cwd, timeout=_GH_TIMEOUT,
-        )
+        # Not `--patch`: that is one patch per commit, whose line numbers are not those of the PR's head.
+        diff = _diff_text(["gh", "pr", "diff", pr_ref],
+                          stderr=subprocess.DEVNULL, cwd=cwd, timeout=_GH_TIMEOUT)
     except subprocess.CalledProcessError:
         # gh refuses diffs over 300 files (HTTP 406). Fall back to local git,
         # filtered to non-generated files.
