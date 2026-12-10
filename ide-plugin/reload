@@ -94,6 +94,13 @@ link_plugin() {
   root=$(config_root)
   link="$root/$data/plugins/ide-review"
   mkdir -p "$root/$data/plugins"
+  if [ "${COPY:-0}" = 1 ]; then
+    # Installed from a plugin cache that a plugin update replaces: a symlink into it would dangle.
+    [ -L "$link" ] || [ ! -e "$link" ] || [ -d "$link" ] && rm -rf "$link"
+    cp -R "$target" "$link"
+    echo "✓ $data ← copy of $(basename "$(dirname "$(dirname "$target")")")"
+    return 0
+  fi
   if [ -e "$link" ] && [ ! -L "$link" ]; then
     echo "! $link exists and is NOT a symlink — leaving it alone." >&2
     echo "  Move it aside if you want ./reload to manage it." >&2
@@ -132,6 +139,19 @@ restart_daemon_on_ide_upgrade() {
     return 0
   done
 }
+
+# --where prints the folder the IDE loads the plugin from (nothing is built); exit 1 when no IDE is found.
+if [[ "${1:-}" == "--where" ]]; then
+  home=$(ide_home) || exit 1
+  data=$(data_dir_name "$home") || exit 1
+  [ -n "$data" ] || exit 1
+  printf '%s\n' "$(config_root)/$data/plugins/ide-review"
+  exit 0
+fi
+# --copy installs a copy of the built plugin instead of a symlink into this checkout.
+COPY=0
+[[ "${1:-}" == "--copy" ]] && COPY=1
+
 restart_daemon_on_ide_upgrade
 
 if [[ "${1:-}" == "--watch" ]]; then

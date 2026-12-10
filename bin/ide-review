@@ -1,0 +1,110 @@
+#!/bin/sh
+# ide-review — install and check the two IDE halves of the ide-review plugin from the tree this
+# command lives in (a checkout, or the copy Claude Code installs the plugin into).
+#
+#   ide-review install vscode      build the VS Code extension and install it (needs node, the `code` command)
+#   ide-review install intellij    build the IntelliJ plugin and put a copy in the IDE's plugin folder (needs JDK 25)
+#   ide-review install all         both; an IDE that is not installed is skipped
+#   ide-review check [vscode|intellij]   is each half installed; exit 1 when one that can be is not
+#   ide-review install-cli         link this command into ~/.local/bin, for a shell outside Claude Code
+#   ide-review root                the folder this command runs from
+#
+# Inside Claude Code the plugin's bin/ is on PATH, so the command is there with no setup. A plain shell
+# needs `install-cli` once; after a plugin update that moves the install folder, run it again.
+
+# Follow symlinks to the real file, so the root is right when called through ~/.local/bin.
+src=$0
+while [ -L "$src" ]; do
+  d=$(CDPATH='' cd -- "$(dirname -- "$src")" && pwd -P) || exit 1
+  src=$(readlink "$src")
+  case $src in /*) ;; *) src="$d/$src" ;; esac
+done
+root=$(CDPATH='' cd -- "$(dirname -- "$src")/.." && pwd -P) || exit 1
+
+usage() {
+  echo "usage: ide-review install vscode|intellij|all | check [vscode|intellij] | install-cli | root" >&2
+}
+
+say() { printf '%s\n' "$*"; }
+EXT=petros-makris.petros-makris-vscode
+
+vscode_version() {
+  awk -F'"' '/"version":/ {print $4; exit}' "$root/vscode-plugin/package.json"
+}
+
+install_vscode() {
+  if ! command -v code >/dev/null 2>&1; then
+    say "vscode: skipped, the 'code' command is not on PATH (VS Code: Shell Command: Install 'code' command in PATH)"
+    return 0
+  fi
+  if ! command -v npx >/dev/null 2>&1; then
+    say "vscode: node (npx) is needed to build the extension" >&2
+    return 1
+  fi
+  "$root/vscode-plugin/install.sh" --build
+}
+
+install_intellij() {
+  if ! command -v java >/dev/null 2>&1 && [ -z "${JAVA_HOME:-}" ]; then
+    say "intellij: a JDK 25 is needed to build the plugin" >&2
+    return 1
+  fi
+  if ! "$root/ide-plugin/reload" --where >/dev/null 2>&1; then
+    say "intellij: skipped, no IntelliJ IDEA found (set IREVIEW_LOCAL_IDE_PATH to its Contents folder)"
+    return 0
+  fi
+  "$root/ide-plugin/reload" --copy
+}
+
+check_vscode() {
+  if ! command -v code >/dev/null 2>&1; then
+    say "vscode: skipped, no 'code' command"
+    return 0
+  fi
+  have=$(code --list-extensions --show-versions 2>/dev/null | awk -F@ -v e="$EXT" '$1 == e {print $2; exit}')
+  want=$(vscode_version)
+  if [ -z "$have" ]; then say "vscode: extension not installed (ide-review install vscode)"; return 1; fi
+  if [ "$have" != "$want" ]; then say "vscode: installed $have, this tree has $want (ide-review install vscode)"; return 1; fi
+  say "vscode: ok, $EXT@$have"
+}
+
+check_intellij() {
+  if ! where=$("$root/ide-plugin/reload" --where 2>/dev/null); then
+    say "intellij: skipped, no IntelliJ IDEA found"
+    return 0
+  fi
+  if [ -e "$where/lib" ] || [ -e "$where/lib/" ]; then say "intellij: ok, $where"; return 0; fi
+  say "intellij: plugin not installed in $where (ide-review install intellij)"
+  return 1
+}
+
+install_cli() {
+  dest=${HOME}/.local/bin
+  mkdir -p "$dest" || exit 1
+  ln -sfn "$root/bin/ide-review" "$dest/ide-review"
+  say "linked $dest/ide-review"
+  case ":$PATH:" in *":$dest:"*) ;; *) say "add $dest to PATH to call it by name" ;; esac
+}
+
+case ${1:-} in
+  install)
+    case ${2:-} in
+      vscode) install_vscode ;;
+      intellij) install_intellij ;;
+      all) rc=0; install_vscode || rc=1; install_intellij || rc=1; exit $rc ;;
+      *) usage; exit 2 ;;
+    esac ;;
+  check)
+    rc=0
+    case ${2:-all} in
+      vscode) check_vscode || rc=1 ;;
+      intellij) check_intellij || rc=1 ;;
+      all) check_vscode || rc=1; check_intellij || rc=1 ;;
+      *) usage; exit 2 ;;
+    esac
+    exit $rc ;;
+  install-cli) install_cli ;;
+  root) say "$root" ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage; exit 2 ;;
+esac

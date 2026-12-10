@@ -16,6 +16,7 @@ hence `ide-review`. One squashed commit, no history.
 | Folder | What |
 |---|---|
 | `skills/` | ask_diff, walkthrough, show-diff, pr-diff, app_map, doctor; each skill's tests sit beside it, shared ones in `skills/tests/` |
+| `bin/ide-review` | the installer: `install vscode\|intellij\|all`, `check`, `install-cli` (links it into `~/.local/bin`); on PATH in a Claude session; builds from its own tree, never from another repo |
 | `bin/ide-review-run` | the runner: `ide-review-run <skill>.<module>`, `root`, `python` |
 | `hooks/` | the settings bridge (a `SessionStart` hook that hands the plugin's settings to commands as variables) |
 | `ide-plugin/` | the IntelliJ half (Gradle, JDK 25); read its `CLAUDE.md` before deploying: it loads through a symlink into the Gradle sandbox, deployed with `./reload` |

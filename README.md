@@ -34,13 +34,22 @@ A skill is invoked as `ide-review:<skill>`; the short `/ask-diff` form works whi
 name. Settings (`/config`): the app map folder, the files a local PR diff leaves out, the show-diff review log.
 `/doctor` checks the machine and prints each setting with where its value came from.
 
+### The `ide-review` command
+
+`bin/ide-review` installs and checks both IDE halves from the tree it lives in: `ide-review install vscode|intellij|all`,
+`ide-review check [vscode|intellij]` (exit 1 when an installed IDE lacks its half), `ide-review install-cli`, `ide-review root`.
+Inside Claude Code it is on PATH once the plugin is installed. In a plain shell, run `install-cli` once (from a checkout:
+`bin/ide-review install-cli`); it links the command into `~/.local/bin`. After a plugin update moves the install folder,
+run it again. An IDE that is not installed is skipped, not failed.
+
 ### IntelliJ
 
 For `/ask-diff`, `/walkthrough`, `/pr-diff` and `/app-map`. Build it from `ide-plugin/` (JDK 25; see
 `ide-plugin/README.md`):
 
 ```text
-cd ide-plugin && ./reload      # builds, links the plugin into the IDE's config folder; then restart IntelliJ
+ide-review install intellij    # builds from this tree and puts a copy in the IDE's plugin folder; then restart IntelliJ
+cd ide-plugin && ./reload      # for development: links the plugin into the IDE's config folder instead
 ```
 
 or `./gradlew buildPlugin` and install the zip from `build/distributions/` with Settings, Plugins, Install Plugin from Disk.
@@ -50,7 +59,7 @@ or `./gradlew buildPlugin` and install the zip from `build/distributions/` with 
 For `/show-diff`:
 
 ```text
-vscode-plugin/install.sh --build     # builds the .vsix with build.sh, then `code --install-extension`
+ide-review install vscode            # builds the .vsix with build.sh (needs node), then `code --install-extension`
 ```
 
 Quit and relaunch VS Code afterwards: a reloaded window keeps running the version it already loaded.

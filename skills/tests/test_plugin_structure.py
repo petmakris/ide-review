@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
 BINS = sorted(p for p in (ROOT / "bin").glob("*") if p.is_file()) if (ROOT / "bin").is_dir() else []
-RUNNER = BINS[0] if BINS else None
+RUNNER = ROOT / "bin" / "ide-review-run" if (ROOT / "bin" / "ide-review-run").is_file() else None
 needs_runner = pytest.mark.skipif(RUNNER is None, reason="this plugin ships no runner")
 
 # Fenced shell blocks and inline code spans: the places a command is written.

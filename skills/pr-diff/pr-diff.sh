@@ -6,8 +6,9 @@
 # the PR title, or nothing for the PR of the current branch. Number and key forms use the
 # repository of the current directory unless --repo owner/name is given.
 #
-# The checkout is looked for in $WORKSPACE_ROOT/*/<repo> (default ~/projects/workspaces) and
-# ~/projects/<repo>. With none on the branch, the IDE uses its last focused window of the
+# The checkout is looked for in the current directory's repository, then in the folders of
+# $PR_DIFF_CHECKOUT_ROOTS (colon-separated; each is searched as <root>/<repo> and <root>/*/<repo>).
+# No folder is assumed. With none on the branch, the IDE uses its last focused window of the
 # repository.
 set -euo pipefail
 
@@ -44,7 +45,16 @@ branch=$(jq -r .headRefName <<<"$pr")
 
 name=${repo#*/}
 path=""
-for d in "${WORKSPACE_ROOT:-$HOME/projects/workspaces}"/*/"$name" "$HOME/projects/$name"; do
+candidates=()
+top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+[ -z "$top" ] || candidates+=("$top")
+IFS=: read -r -a roots <<<"${PR_DIFF_CHECKOUT_ROOTS:-}"
+for r in ${roots[@]+"${roots[@]}"}; do
+  [ -n "$r" ] || continue
+  candidates+=("$r/$name")
+  for d in "$r"/*/"$name"; do candidates+=("$d"); done
+done
+for d in ${candidates[@]+"${candidates[@]}"}; do
   [ -d "$d/.git" ] || continue
   git -C "$d" remote -v | grep -qiE "[/:]$repo(\.git)?[[:space:]]" || continue
   path=$(git -C "$d" worktree list --porcelain | awk -v b="refs/heads/$branch" '
