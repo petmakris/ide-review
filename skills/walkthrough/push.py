@@ -63,9 +63,9 @@ def main(argv=None) -> int:
     ap.add_argument("--slug", help="attach to this slug instead of creating a session")
     ap.add_argument("--title")
     a = ap.parse_args(argv)
-    # ValueError: the input was refused before anything was sent.
+    # ValueError, OSError: the input was refused, or could not be read, before anything was sent.
     res, rc = wc.run_cli("walkthrough push", push, Path(a.steps), a.cwd, a.slug, a.title,
-                         also=(ValueError,))
+                         also=(ValueError, OSError))
     if rc:
         return rc
     print(json.dumps(res, indent=2))
