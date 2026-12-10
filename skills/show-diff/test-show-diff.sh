@@ -38,7 +38,7 @@ printf '%s\n' "$1" >> "$SHOW_DIFF_TEST_URIS"
 # it handles the URI. Without this, verdict() polls a log line that never arrives and
 # show-diff.sh burns all 3 retry attempts (~40s) before giving up on every single case.
 repo="$(python3 -c 'import sys, urllib.parse as u; print(u.parse_qs(u.urlparse(sys.argv[1]).query).get("repo", [""])[0])' "$1")"
-python3 -c 'import json, os, sys; print(json.dumps({"repo": sys.argv[1], "event": "diff"}))' "$repo" >> "$PMDIFF_LOG"
+python3 -c 'import datetime, json, sys; print(json.dumps({"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "repo": sys.argv[1], "event": "diff"}))' "$repo" >> "$PMDIFF_LOG"
 STUB
 # The script polls the front window's title until it names the project. Answering with the
 # project name immediately is what keeps the test fast; answering at all is what exercises

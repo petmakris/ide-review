@@ -579,16 +579,8 @@ async function focusReview() {
 //
 // VS Code has already percent-decoded `uri.query` once, so URLSearchParams would decode a
 // second time and split a title or a folder name on its own `&`. The fields are cut at their
-// names instead. The caller writes a space as `+`, which after the decoding looks like a real
-// one: a folder that exists under the literal name is that one.
+// names instead. A `+` is a plus: show-diff.sh writes a space as %20.
 // ---------------------------------------------------------------------------
-
-function onDisk(folder) {
-  return folder.split('/').reduce((at, name) => {
-    const literal = `${at}/${name}`;
-    return fs.existsSync(literal) ? literal : `${at}/${name.replace(/\+/g, ' ')}`;
-  });
-}
 
 function parseQuery(query) {
   const out = {};
@@ -597,7 +589,7 @@ function parseQuery(query) {
     if (eq < 0) continue;
     const key = field.slice(0, eq);
     const value = field.slice(eq + 1);
-    out[key] = key === 'repo' ? onDisk(value) : value.replace(/\+/g, ' ');
+    out[key] = value;
   }
   return out;
 }

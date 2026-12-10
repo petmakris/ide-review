@@ -17,7 +17,7 @@ describe('opening a diff', () => {
   // What a window receives: the query show-diff.sh writes, percent-decoded once by VS Code.
   const open = (fields) => ext.seen.uriHandler.handleUri({
     path: '/diff',
-    query: decodeURIComponent(new URLSearchParams({ repo, base: 'HEAD', head: 'worktree', ...fields }).toString()),
+    query: Object.entries({ repo, base: 'HEAD', head: 'worktree', ...fields }).map(([k, v]) => `${k}=${v}`).join('&'),
   });
   const opened = () => ext.seen.executed.filter(([name]) => name === 'vscode.changes');
   const shown = () => opened().map(([, , files]) => files.map(([uri]) => uri.path));
@@ -54,10 +54,10 @@ describe('opening a diff', () => {
     repo = path.join(tmp, 'c++ & d%41');
     fs.renameSync(repo, repo.replace('c++ & d', 'c++&d'));
     repo = repo.replace('c++ & d', 'c++&d');
-    await open({ title: 'R&D of it' });
+    await open({ title: 'R&D of C++' });
     await settled();
     assert.deepStrictEqual(ext.seen.errors, []);
-    assert.strictEqual(opened()[0][1], 'R&D of it');
+    assert.strictEqual(opened()[0][1], 'R&D of C++');
     assert.strictEqual(shown()[0][0], `${repo}/one.txt`);
   });
 

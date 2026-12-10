@@ -185,7 +185,10 @@ if ! command -v code >/dev/null 2>&1; then
   echo "the 'code' CLI is not on PATH — Cmd+Shift+P → 'Shell Command: Install code command in PATH'" >&2
   exit 2
 fi
-if ! code --list-extensions 2>/dev/null | grep -qx "$EXTENSION_ID"; then
+# Read whole before it is searched: under pipefail, a `grep -q` that stops at its match kills `code` mid-list, and the
+# extension it found reads as missing.
+EXTENSIONS="$(code --list-extensions 2>/dev/null || true)"
+if ! grep -qx "$EXTENSION_ID" <<<"$EXTENSIONS"; then
   echo "$EXTENSION_ID is not installed — run: the extension's vscode-plugin/install.sh --build" >&2
   exit 2
 fi
@@ -241,8 +244,12 @@ q = urllib.parse.urlencode({
     "base":  os.environ["BASE_SHA"],
     "head":  os.environ["HEAD_SHA"],
     "title": os.environ["TITLE"],
-})
+}, quote_via=urllib.parse.quote)  # a space as %20: VS Code leaves a `+` as it is
 print("vscode://" + os.environ["EXTENSION_ID"] + "/diff?" + q)')
+
+open_uri() {  # `open` is macOS; a Linux desktop has xdg-open
+  if command -v open >/dev/null 2>&1; then open "$1"; else xdg-open "$1"; fi
+}
 
 PMDIFF_LOG="${PMDIFF_LOG:-$HOME/.pmdiff.log}"
 
@@ -251,7 +258,7 @@ log_size() {
 }
 
 verdict() {
-  REPO="$REPO" PMDIFF_LOG="$PMDIFF_LOG" FROM="$1" python3 -c '
+  REPO="$REPO" PMDIFF_LOG="$PMDIFF_LOG" FROM="$1" SINCE="$2" python3 -c '
 import json, os
 repo, log = os.environ["REPO"], os.environ["PMDIFF_LOG"]
 tail = ""
@@ -259,7 +266,8 @@ try:
     start = int(os.environ["FROM"])
     with open(log, "rb") as fh:
         # The extension truncates its own log at 256K; a mark past the end means it
-        # rotated under us, and the whole of what is left is the honest place to look.
+        # rotated under us, and the whole of what is left is the honest place to look -- for this
+        # attempt only, so a line older than it is no verdict.
         fh.seek(start if start <= os.path.getsize(log) else 0)
         tail = fh.read().decode("utf-8", "replace")
 except OSError:
@@ -270,7 +278,8 @@ for line in tail.splitlines():
         rec = json.loads(line)
     except ValueError:
         continue
-    if rec.get("repo") == repo and rec.get("event") in ("diff", "wrong-window"):
+    if rec.get("repo") == repo and rec.get("event") in ("diff", "wrong-window") \
+            and (rec.get("at") or "") >= os.environ["SINCE"]:
         seen = rec["event"]
 print(seen)
 '
@@ -280,11 +289,13 @@ ATTEMPTS=3
 status=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   mark="$(log_size)"
+  # UTC to the millisecond, as the extension writes `at`, so the two compare as text.
+  since="$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))')"
   raise_and_settle "$settle"
-  open "$URI"
+  open_uri "$URI"
   for _ in $(seq 1 24); do
     sleep 0.5
-    status="$(verdict "$mark")"
+    status="$(verdict "$mark" "$since")"
     [[ -n "$status" ]] && break
   done
   [[ "$status" == "diff" ]] && break
@@ -423,9 +434,9 @@ q = urllib.parse.urlencode({
     "head":  os.environ["HEAD_SHA"],
     "title": os.environ["TITLE"],
     "sid":   os.environ["WC_SID"],
-})
+}, quote_via=urllib.parse.quote)  # a space as %20: VS Code leaves a `+` as it is
 print("vscode://" + os.environ["EXTENSION_ID"] + "/diff?" + q)')
-        open "$SID_URI"
+        open_uri "$SID_URI"
       fi
     } || echo "  (webcompanion unreachable -- diff opened read-only: $WC_OUT)" >&2
   fi
