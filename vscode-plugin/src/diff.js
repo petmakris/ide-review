@@ -76,8 +76,11 @@ function run(repo, args, encoding) {
     execFile('git', ['-C', repo, ...args], { encoding, maxBuffer: MAX_BUFFER, timeout: GIT_TIMEOUT_MS },
       (err, stdout, stderr) => resolve({
         ok: !err,
+        // git ran to the end and said no (an exit code), or never did: killed at the timeout,
+        // past the buffer, not installed.
+        broken: Boolean(err) && typeof err.code !== 'number',
         stdout: stdout ?? (encoding === 'buffer' ? Buffer.alloc(0) : ''),
-        stderr: String(stderr ?? (err ? err.message : '')),
+        stderr: String(stderr || '') || (err ? err.message : ''),
       }));
   });
 }
@@ -144,6 +147,9 @@ class BlobFileSystem {
     const { repo, ref, gitPath } = decodeBlobUri(uri);
     if (!ref) return new Uint8Array(0);
     const res = await bytes(repo, ['show', `${ref}:${gitPath}`]);
+    // A git that never finished says nothing about the file: shown as an empty side it
+    // would read as a file wholly added or deleted.
+    if (res.broken) throw vscode.FileSystemError.Unavailable(`git show ${gitPath}: ${res.stderr}`);
     // A missing blob is not an error to report: a rename's old path, a file
     // added on one side, a path git resolves differently than --name-status
     // named it — all render correctly as an empty side.
@@ -316,12 +322,17 @@ const short = sha => sha.slice(0, 10);
 //
 // A window with no folder open — a bare editor — is not refused. It holds nothing to
 // contradict, and it is where a diff should go when nothing else claims it.
+// One folder can have two names (a symlink, `/tmp` on a Mac), so real paths are compared.
+function realPath(p) {
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
 function windowHolds(repo) {
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) return true;
-  const target = path.resolve(repo);
+  const target = realPath(repo);
   return folders.some(folder => {
-    const root = path.resolve(folder.uri.fsPath);
+    const root = realPath(folder.uri.fsPath);
     return target === root || target.startsWith(root + path.sep);
   });
 }
@@ -340,6 +351,13 @@ async function openDiff({ repo, base, head, title, sid }) {
     vscode.window.showErrorMessage(`Not a git checkout: ${repo}`);
     return;
   }
+
+  // git names files from the checkout's top folder, so a subfolder of it would build paths
+  // that do not exist. Climbed to from the given name, which keeps a symlink's own path.
+  // The log keeps the name given: show-diff.sh looks for that one.
+  const asked = repo;
+  const up = await text(repo, ['rev-parse', '--show-cdup']);
+  repo = path.resolve(repo, up.ok ? up.stdout.trim() : '');
 
   const worktree = head === WORKTREE;
   const baseSha = await resolveRev(repo, base);
@@ -375,7 +393,8 @@ async function openDiff({ repo, base, head, title, sid }) {
   if (worktree) {
     const untracked = await text(repo, ['ls-files', '--others', '--exclude-standard', '-z']);
     for (const file of untracked.stdout.split('\0')) {
-      if (file) changes.push({ status: 'A', oldPath: null, newPath: file });
+      // A nested checkout is listed as `name/`: a folder, with no file to show.
+      if (file && !file.endsWith('/')) changes.push({ status: 'A', oldPath: null, newPath: file });
     }
     changes.sort((a, b) => (a.newPath || a.oldPath).localeCompare(b.newPath || b.oldPath));
   }
@@ -400,7 +419,7 @@ async function openDiff({ repo, base, head, title, sid }) {
     live = at.ok && at.stdout.trim() === headSha && dirty.ok && dirty.stdout.trim() === '';
   }
 
-  note({ event: 'diff', repo, base, head, worktree, files: changes.length });
+  note({ event: 'diff', repo: asked, base, head, worktree, files: changes.length });
 
   const right = worktree ? 'working tree' : short(headSha);
   const label = title
@@ -443,6 +462,7 @@ async function openDiff({ repo, base, head, title, sid }) {
         const name = newPath || oldPath;
         return {
           name,
+          oldName: oldPath || name,
           originalRef: oldPath ? baseSha : '',
           modifiedRef: newPath ? (live ? '' : headSha) : '',
         };
@@ -555,6 +575,43 @@ async function focusReview() {
 }
 
 // ---------------------------------------------------------------------------
+// The values in a diff URI's query.
+//
+// VS Code has already percent-decoded `uri.query` once, so URLSearchParams would decode a
+// second time and split a title or a folder name on its own `&`. The fields are cut at their
+// names instead. The caller writes a space as `+`, which after the decoding looks like a real
+// one: a folder that exists under the literal name is that one.
+// ---------------------------------------------------------------------------
+
+function onDisk(folder) {
+  return folder.split('/').reduce((at, name) => {
+    const literal = `${at}/${name}`;
+    return fs.existsSync(literal) ? literal : `${at}/${name.replace(/\+/g, ' ')}`;
+  });
+}
+
+function parseQuery(query) {
+  const out = {};
+  for (const field of query.split(/&(?=(?:repo|base|head|title|sid)=)/)) {
+    const eq = field.indexOf('=');
+    if (eq < 0) continue;
+    const key = field.slice(0, eq);
+    const value = field.slice(eq + 1);
+    out[key] = key === 'repo' ? onDisk(value) : value.replace(/\+/g, ' ');
+  }
+  return out;
+}
+
+// One diff at a time, in the order they were asked for: a slow first request that finished
+// after a quick second one would put its own files, and its missing session, over it.
+let lastOpen = Promise.resolve();
+
+function queueDiff(request) {
+  lastOpen = lastOpen
+    .then(() => openDiff(request))
+    .catch(err => { vscode.window.showErrorMessage(`diff failed: ${err.message}`); });
+  return lastOpen;
+}
 
 function register(context) {
   extensionVersion = context.extension?.packageJSON?.version || 'unknown';
@@ -570,6 +627,7 @@ function register(context) {
     { dispose: clearFileList },
     vscode.commands.registerCommand('petrosMakris.clearDiff', async () => {
       clearFileList();
+      require('./reviewComments').clearCurrentDiff();
       await closeOurDiffTabs('cleared');
     }),
     vscode.workspace.registerFileSystemProvider(SCHEME, new BlobFileSystem(), {
@@ -582,16 +640,12 @@ function register(context) {
           vscode.window.showErrorMessage(`Unknown petros-makris-vscode URI: ${uri.path}`);
           return;
         }
-        const q = new URLSearchParams(uri.query);
-        const repo = q.get('repo');
-        const base = q.get('base');
-        const head = q.get('head');
+        const { repo, base, head, title, sid } = parseQuery(uri.query);
         if (!repo || !base || !head) {
           vscode.window.showErrorMessage('diff URI needs repo, base and head.');
           return;
         }
-        openDiff({ repo, base, head, title: q.get('title') || undefined, sid: q.get('sid') || '' })
-          .catch(err => vscode.window.showErrorMessage(`diff failed: ${err.message}`));
+        return queueDiff({ repo, base, head, title: title || undefined, sid: sid || '' });
       },
     }),
   );

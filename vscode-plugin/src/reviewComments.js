@@ -10,20 +10,40 @@
 // anchor, or null when the document isn't part of the diff currently open.
 // Kept separate from the vscode.CommentController wiring below so it is
 // testable without a running extension host.
-function anchorFor(files, { gitPath, ref }, line, { worktree = false } = {}) {
+function anchorFor(files, { gitPath, ref, live = false }, line, { worktree = false } = {}) {
+  const at = (file, side) => `${file.name}:${side}:${line + 1}`; // anchors are 1-based, VS Code ranges are 0-based
   const file = files.find((f) => f.name === gitPath);
-  if (!file) return null;
-  let side;
-  // originalRef/modifiedRef comparisons run first: an added file has
-  // originalRef === '' (no base blob), so checking `worktree && !ref` first
-  // would mis-side that empty left pane as R. Only a ref that matches
-  // neither known side falls to the worktree fallback, which is the live
-  // modified side addressed with no ref at all.
-  if (ref === file.originalRef) side = 'L';
-  else if (ref === file.modifiedRef) side = 'R';
-  else if (worktree && !ref) side = 'R';
-  else return null;
-  return `${gitPath}:${side}:${line + 1}`; // anchors are 1-based, VS Code ranges are 0-based
+  if (file) {
+    // A file on disk is always the modified side. Asked first: an added file's original ref is
+    // '' too, so by its ref alone it would read as its own empty left pane.
+    if (live) return at(file, 'R');
+    // originalRef/modifiedRef comparisons run before the worktree fallback: an added file has
+    // originalRef === '' (no base blob), so checking `worktree && !ref` first would mis-side
+    // that empty left pane as R.
+    if (ref === file.originalRef && (file.oldName || file.name) === gitPath) return at(file, 'L');
+    if (ref === file.modifiedRef) return at(file, 'R');
+    if (worktree && !ref) return at(file, 'R');
+  }
+  // The left side of a renamed file carries its old name; the anchor carries the new one,
+  // which no other file of the diff has.
+  const renamed = files.find((f) => f.oldName === gitPath && f.name !== gitPath && ref && ref === f.originalRef);
+  return renamed ? at(renamed, 'L') : null;
+}
+
+// One thread's comments, in order: what the daemon holds, which is Claude's answers, and the
+// questions asked here, which the daemon keeps only as events. `after` is how many of the
+// daemon's messages had been shown when a question was asked.
+function threadMessages(messages, asked) {
+  const stored = new Set(messages.filter((m) => m.role !== 'agent').map((m) => m.text));
+  const mine = asked.filter((q) => !stored.has(q.text));
+  const out = [];
+  for (let i = 0; i <= messages.length; i++) {
+    for (const q of mine) {
+      if (Math.min(q.after, messages.length) === i) out.push({ role: 'user', text: q.text });
+    }
+    if (i < messages.length) out.push(messages[i]);
+  }
+  return out;
 }
 
 let vscode;
@@ -34,18 +54,27 @@ const { WebCompanionClient } = require('./webcompanionClient');
 const { loadConfig } = require('./webcompanionConfig');
 
 let controller = null;
-let current = null; // { repo, worktree, sid, files }
+let current = null; // { repo, worktree, sid, files, ended }
 
 const POLL_MS = 2000;
 let pollTimer = null;
-const openThreads = new Map(); // anchor -> { vsThread, version }
+let polling = null; // the diff a poll is out for; one at a time, however slow the daemon
+const openThreads = new Map(); // anchor -> { vsThread, version, messages }
+const asked = new Map(); // sid + anchor -> [{ text, after }], kept while the same review is reopened
+
+function askedOn(sid, anchor) {
+  const key = `${sid}\n${anchor}`;
+  if (!asked.has(key)) asked.set(key, []);
+  return asked.get(key);
+}
 
 function commentingRangeProvider(document) {
-  if (!current) return [];
+  // No session, or one that has ended: nobody would get the question.
+  if (!current || !current.sid || current.ended) return [];
   const decoded = decodeDocumentRef(document.uri);
   if (!decoded) return [];
   const anchor = anchorFor(current.files, decoded, 0, { worktree: current.worktree });
-  if (anchor === null && !current.files.some((f) => f.name === decoded.gitPath)) return [];
+  if (anchor === null) return [];
   return [new vscode.Range(0, 0, document.lineCount - 1, 0)];
 }
 
@@ -62,29 +91,41 @@ function decodeDocumentRef(uri) {
   }
   if (current && uri.scheme === 'file' && current.worktree) {
     const rel = path.relative(current.repo, uri.fsPath).split(path.sep).join('/');
-    if (current.files.some((f) => f.name === rel)) return { repo: current.repo, ref: '', gitPath: rel };
+    if (current.files.some((f) => f.name === rel)) return { repo: current.repo, ref: '', gitPath: rel, live: true };
   }
   return null;
 }
 
-function setCurrentDiff(info) {
-  current = info;
-  openThreads.clear();
+function stopPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
+}
+
+// VS Code keeps the ranges it was given per editor; setting the provider again asks anew.
+function refreshRanges() {
+  if (controller) controller.commentingRangeProvider = { provideCommentingRanges: commentingRangeProvider };
+}
+
+// The threads are taken off the editors, not only forgotten: the next poll draws the new
+// diff's own, and one left behind would stand beside its twin.
+function clearCurrentDiff() {
+  stopPolling();
+  current = null;
+  for (const { vsThread } of openThreads.values()) vsThread.dispose();
+  openThreads.clear();
+  refreshRanges();
+}
+
+function setCurrentDiff(info) {
+  clearCurrentDiff();
+  current = info;
   if (!info.sid) return;
-  pollTimer = setInterval(() => pollOnce().catch((err) => {
-    // A contract mismatch will never self-resolve by retrying -- the spec
-    // requires it surface as a visible warning naming which side is old,
-    // never a silent dead poll -- so stop here instead of hammering the
-    // daemon every POLL_MS with a request that will keep failing the same
-    // way. Any other error (a transient network hiccup, a 404 once the
-    // session has already ended) is worth retrying and stays swallowed.
-    if (String(err && err.message).includes('contract')) {
-      vscode.window.showWarningMessage(err.message);
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    }
-  }), POLL_MS);
+  refreshRanges();
+  for (const [key, questions] of asked) {
+    const [sid, anchor] = key.split('\n');
+    if (sid === info.sid && questions.length) renderThread(anchor, { messages: [] }, null);
+  }
+  pollTimer = setInterval(pollOnce, POLL_MS);
 }
 
 // Polls the daemon for every anchor whose thread has moved since we last
@@ -92,19 +133,40 @@ function setCurrentDiff(info) {
 // version marker the daemon bumps on every reply, so a poll that finds no
 // version change costs one small GET and touches no CommentThread.
 async function pollOnce() {
-  if (!current || !current.sid) return;
-  const cfg = await loadConfig();
-  const client = new WebCompanionClient(`http://${cfg.bind}:${cfg.port}`);
-  const status = await client.getPoll(current.sid);
-  if (status.finished || status.cancelled) {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    return;
-  }
-  for (const [anchor, version] of Object.entries(status.threads || {})) {
-    const known = openThreads.get(anchor);
-    if (known && known.version === version) continue;
-    const thread = await client.getThread(current.sid, anchor);
-    renderThread(anchor, thread, version);
+  const diff = current;
+  if (!diff || !diff.sid || polling === diff) return;
+  polling = diff;
+  try {
+    const cfg = await loadConfig();
+    const client = new WebCompanionClient(`http://${cfg.bind}:${cfg.port}`);
+    const status = await client.getPoll(diff.sid);
+    for (const [anchor, version] of Object.entries(status.threads || {})) {
+      if (current !== diff) return; // another diff was opened meanwhile: this answer is not its
+      const known = openThreads.get(anchor);
+      if (known && known.version === version) continue;
+      const thread = await client.getThread(diff.sid, anchor);
+      if (current !== diff) return;
+      renderThread(anchor, thread, version);
+    }
+    // Only now: the last answer often comes just before the review is ended.
+    if (current === diff && (status.finished || status.cancelled)) {
+      diff.ended = true;
+      stopPolling();
+      refreshRanges();
+    }
+  } catch (err) {
+    // A contract mismatch will never self-resolve by retrying -- the spec
+    // requires it surface as a visible warning naming which side is old,
+    // never a silent dead poll -- so stop here instead of hammering the
+    // daemon every POLL_MS with a request that will keep failing the same
+    // way. Any other error (a transient network hiccup, a 404 once the
+    // session has already ended) is worth retrying and stays swallowed.
+    if (err && err.contractMismatch && current === diff) {
+      vscode.window.showWarningMessage(err.message);
+      stopPolling();
+    }
+  } finally {
+    if (polling === diff) polling = null;
   }
 }
 
@@ -122,78 +184,85 @@ function renderThread(anchor, thread, version) {
   const lineStr = anchor.slice(lastColon + 1);
   const line = parseInt(lineStr, 10) - 1;
   const file = current.files.find((f) => f.name === gitPath);
-  if (!file) return;
+  if (!file || !(line >= 0)) return;
+  const oldPath = file.oldName || gitPath;
   // path matches diff.js's blobUri() convention exactly -- an absolute
   // path, not a repo-relative one -- so a thread this poll loop constructs
   // attaches to the same pmdiff:// URI identity an already-open editor
   // holds, rather than a different one VS Code treats as unrelated.
   const uri = side === 'L'
-    ? vscode.Uri.from({ scheme: 'pmdiff', path: path.join(current.repo, gitPath),
-        query: Buffer.from(JSON.stringify({ repo: current.repo, ref: file.originalRef, gitPath })).toString('base64') })
+    ? vscode.Uri.from({ scheme: 'pmdiff', path: path.join(current.repo, oldPath),
+        query: Buffer.from(JSON.stringify({ repo: current.repo, ref: file.originalRef, gitPath: oldPath })).toString('base64') })
     : (current.worktree
         ? vscode.Uri.file(path.join(current.repo, gitPath))
         : vscode.Uri.from({ scheme: 'pmdiff', path: path.join(current.repo, gitPath),
             query: Buffer.from(JSON.stringify({ repo: current.repo, ref: file.modifiedRef, gitPath })).toString('base64') }));
   const range = new vscode.Range(line, 0, line, 0);
-  const comments = (thread.messages || []).map((m) => ({
+  const messages = thread.messages || [];
+  let entry = openThreads.get(anchor);
+  if (!entry) {
+    entry = { vsThread: controller.createCommentThread(uri, range, []), version, messages };
+    openThreads.set(anchor, entry);
+  }
+  entry.messages = messages;
+  entry.version = version;
+  showComments(anchor, entry);
+  entry.vsThread.contextValue = undefined; // reply has landed; no longer waiting on Claude
+}
+
+function showComments(anchor, entry) {
+  entry.vsThread.comments = threadMessages(entry.messages, askedOn(current.sid, anchor)).map((m) => ({
     body: m.text,
     mode: vscode.CommentMode.Preview,
     author: { name: m.role === 'agent' ? 'Claude' : 'You' },
   }));
-  let entry = openThreads.get(anchor);
-  if (!entry) {
-    const vsThread = controller.createCommentThread(uri, range, comments);
-    entry = { vsThread, version };
-    openThreads.set(anchor, entry);
-  } else {
-    entry.vsThread.comments = comments;
-    entry.vsThread.contextValue = undefined; // reply has landed; no longer waiting on Claude
-    entry.version = version;
-  }
 }
 
 function register(context) {
   if (!vscode) return;
   controller = vscode.comments.createCommentController('petrosMakrisReview', 'Diff review');
-  controller.commentingRangeProvider = { provideCommentingRanges: commentingRangeProvider };
+  refreshRanges();
+  context.subscriptions.push({ dispose: clearCurrentDiff });
   context.subscriptions.push(controller);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('petrosMakris.submitReviewComment', async (reply) => {
+      const diff = current;
       const decoded = decodeDocumentRef(reply.thread.uri);
-      if (!current || !decoded) return;
       const line = reply.thread.range.start.line;
-      const anchor = anchorFor(current.files, decoded, line, { worktree: current.worktree });
-      if (!anchor) return;
-      const cfg = await loadConfig();
-      const client = new WebCompanionClient(`http://${cfg.bind}:${cfg.port}`);
+      const anchor = diff && decoded
+        && anchorFor(diff.files, decoded, line, { worktree: diff.worktree });
       try {
-        await client.submit(current.sid, anchor, reply.text);
+        if (!anchor) throw new Error('this line is not in the diff that is open now.');
+        if (!diff.sid) throw new Error('this diff was opened without a session to ask. Open it again with show-diff.');
+        if (diff.ended) throw new Error('this review has ended. Open the diff again to ask more.');
+        const cfg = await loadConfig();
+        const client = new WebCompanionClient(`http://${cfg.bind}:${cfg.port}`);
+        await client.submit(diff.sid, anchor, reply.text);
       } catch (err) {
-        // Without this, a rejected submit (daemon down, contract mismatch, a
-        // real server-side bug) throws from inside a VS Code command handler,
-        // which VS Code only logs to the extension host log -- the comment
-        // box just closes with the typed text gone and nothing visibly wrong.
+        // Without the message, a rejected submit (daemon down, contract mismatch, a
+        // real server-side bug) is only in the extension host log. Thrown on, because VS Code
+        // empties the comment box once this command returns: failing keeps the typed text.
         vscode.window.showErrorMessage(`Could not send the comment to Claude: ${err.message}`);
-        return;
+        throw err;
       }
-      reply.thread.comments = [
-        ...reply.thread.comments,
-        { body: reply.text, mode: vscode.CommentMode.Preview,
-          author: { name: 'You' } },
-      ];
-      reply.thread.contextValue = 'pending';
+      const known = current === diff ? openThreads.get(anchor) : undefined;
+      askedOn(diff.sid, anchor).push({ text: reply.text, after: known ? known.messages.length : 0 });
+      // Another diff was opened while this was on its way: it draws its own threads.
+      if (current !== diff) { reply.thread.dispose(); return; }
       // VS Code created this thread itself (the user typed into the "+" gutter
       // widget), so the poll loop has never seen it. Track it under its anchor
       // now, with no known version, so the next pollOnce() that finds this
       // anchor's version changed updates THIS thread instead of standing up a
-      // second, duplicate one at the same spot.
-      const existing = openThreads.get(anchor);
-      if (!existing) {
-        openThreads.set(anchor, { vsThread: reply.thread, version: null });
-      }
+      // second, duplicate one at the same spot. A second "+" on a line that has
+      // a thread joins that one, where the answer will be shown.
+      const entry = known || { vsThread: reply.thread, version: null, messages: [] };
+      openThreads.set(anchor, entry);
+      if (entry.vsThread !== reply.thread) reply.thread.dispose();
+      showComments(anchor, entry);
+      entry.vsThread.contextValue = 'pending';
     }),
   );
 }
 
-module.exports = { anchorFor, setCurrentDiff, register };
+module.exports = { anchorFor, threadMessages, setCurrentDiff, clearCurrentDiff, pollOnce, register };
